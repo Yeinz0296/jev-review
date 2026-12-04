@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jev-review"
+version = "0.1.0"
+description = "Score a Markdown article with Jev (TypeSafe System One) in one API call"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+dependencies = []
+
+[project.scripts]
+jev-review = "jev_review:main"
+
+[tool.setuptools]
+py-modules = ["jev_review"]

@@ -1,0 +1,11 @@
+[package]
+name = "jev-review"
+version = "0.1.0"
+edition = "2021"
+description = "Score a Markdown article with Jev (TypeSafe System One) in one API call"
+license = "MIT"
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+ureq = "3.5.2"

@@ -1,0 +1,93 @@
+{
+  "scores": {
+    "headline": {
+      "label": "Headline",
+      "instructions": "Would someone scrolling a list of articles click on `article.title` (with `article.subtitle`)?",
+      "criteria": [
+        "A vague or generic title that says nothing about the article; most people scroll past",
+        "Says the topic but gives no reason to click",
+        "Clear topic and a hint of what the reader gets",
+        "Specific and intriguing; a curious reader in the topic would click",
+        "Hard to scroll past: a concrete promise, a surprise or a story that makes most readers click"
+      ]
+    },
+    "opening": {
+      "label": "Opening",
+      "instructions": "Does the first paragraph of OPENING make the reader want to read the second?",
+      "criteria": [
+        "Slow or confusing start: throat-clearing, background or filler before anything happens",
+        "Gets to the topic but flatly, with no reason to keep going",
+        "A decent start that sets up what the article is about",
+        "A strong start: a concrete problem, moment or claim that pulls the reader in",
+        "Gripping: the reader is hooked within the first two sentences"
+      ]
+    },
+    "clarity": {
+      "label": "Clarity",
+      "instructions": "How easy is `article` to follow for a curious reader who is not a specialist?",
+      "criteria": [
+        "Hard to follow: jargon without explanation, jumps between ideas, unclear point",
+        "Followable with effort; several parts need rereading",
+        "Mostly clear, with a few dense or unexplained parts",
+        "Clear throughout; terms are explained and each part leads to the next",
+        "Effortless: plain language, a clear thread and well-chosen examples"
+      ]
+    },
+    "finish": {
+      "label": "Read to the end",
+      "instructions": "Would a typical visitor who opened `article` read it to the end?",
+      "criteria": [
+        "Most would leave within the first few paragraphs",
+        "Most would skim and leave halfway",
+        "About half would finish",
+        "Most interested readers would finish",
+        "Nearly everyone who starts would finish it"
+      ]
+    }
+  },
+  "checks": {
+    "promise": {
+      "label": "Opening says what the reader gets",
+      "instructions": "Does the first paragraph of OPENING tell the reader what they will get from the article?"
+    },
+    "wall": {
+      "label": "Long stretch with no heading, image or code",
+      "instructions": "Does `article` have a long run of plain paragraphs with no heading, image, list or code block to break it up?"
+    },
+    "ending": {
+      "label": "Ends with a clear point or next step",
+      "instructions": "Does `article` end with a clear takeaway, conclusion or next step for the reader?"
+    },
+    "ai": {
+      "label": "Reads as AI-written",
+      "instructions": "Does `article` read like AI-generated text: stock phrases, \"not X but Y\" contrasts, em dashes everywhere, lists of three, inflated claims or one-line dramatic closers?"
+    }
+  },
+  "section_levels": [
+    "Most readers who reach this section would stop here or skip past it",
+    "Readers would skim it, looking for something useful",
+    "Readers would read parts of it",
+    "Readers would read it through",
+    "Readers would read it closely; it is a highlight of the article"
+  ],
+  "section_questions": {
+    "keep": "A reader has read `article` up to the section `article.sections.SID`. Would they keep reading through that section?",
+    "wall": "Is `article.sections.SID` a long run of plain paragraphs with no list, image, table or code block to break it up?",
+    "clarity": "How easy is `article.sections.SID` to follow for a curious reader who is not a specialist?",
+    "headline": "Would someone scrolling a list of articles click on the headline `headlines.HID`, for the article `article`?"
+  },
+  "targets": {
+    "headline": 7,
+    "opening": 7,
+    "clarity": 7,
+    "finish": 7,
+    "promise": 70,
+    "wall": {
+      "max": 30
+    },
+    "ending": 70,
+    "ai": {
+      "max": 60
+    }
+  }
+}

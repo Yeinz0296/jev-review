@@ -1,0 +1,19 @@
+{
+  "targets": {
+    "headline": 8,
+    "opening": 8,
+    "clarity": 7.5,
+    "finish": 7,
+    "promise": 80,
+    "wall": { "max": 20 },
+    "ending": 70,
+    "ai": { "max": 40 },
+    "jargon": { "max": 30 }
+  },
+  "checks": {
+    "jargon": [
+      "Leans on jargon",
+      "Does `article` use jargon or acronyms without explaining them the first time they appear?"
+    ]
+  }
+}
