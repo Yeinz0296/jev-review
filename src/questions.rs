@@ -83,6 +83,13 @@ pub struct SectionQuestions {
     pub headline: String,
 }
 
+/// Wording for --images. IID is the image id; WHERE is the path of the part it appears in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageQuestions {
+    pub fits: String,
+    pub alt: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Questions {
     pub scores: Ordered<Score>,
@@ -90,6 +97,7 @@ pub struct Questions {
     pub targets: Ordered<Target>,
     pub section_levels: Vec<String>,
     pub section_questions: SectionQuestions,
+    pub image_questions: ImageQuestions,
 }
 
 fn str_of(v: &Value, what: &str) -> String {
@@ -150,6 +158,7 @@ impl Questions {
             .map(|(k, v)| (k.clone(), target_of(v).unwrap_or_else(|| panic!("questions.json: target {k}"))))
             .collect();
         let sq = &root["section_questions"];
+        let iq = &root["image_questions"];
         Questions {
             scores,
             checks,
@@ -161,6 +170,7 @@ impl Questions {
                 clarity: str_of(&sq["clarity"], "clarity"),
                 headline: str_of(&sq["headline"], "headline"),
             },
+            image_questions: ImageQuestions { fits: str_of(&iq["fits"], "fits"), alt: str_of(&iq["alt"], "alt") },
         }
     }
 

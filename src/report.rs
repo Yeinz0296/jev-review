@@ -100,6 +100,13 @@ pub fn format_report(result: &Aggregate, targets: Option<&Ordered<Target>>, pric
     for h in &result.headlines {
         lines.push(format!("  headline {:>5.1}  {}", h.stat.mean, h.text));
     }
+    if !result.images.is_empty() {
+        lines.push("\nImages (fits its section % yes, alt text matches % yes):".to_string());
+        for i in &result.images {
+            let alt = i.alt_matches.map_or_else(|| "alt none".to_string(), |a| format!("alt {:>3.0}%", a.mean));
+            lines.push(format!("  fits {:>3.0}%  {alt}  {}", i.fits.mean, i.src));
+        }
+    }
     if let Some(targets) = targets {
         let misses = check_targets(result, targets);
         if misses.is_empty() {
@@ -245,6 +252,17 @@ pub fn result_json(result: &Aggregate, targets: Option<&Ordered<Target>>, price:
     out.insert("metrics".into(), Value::Object(metrics));
     out.insert("sections".into(), Value::Array(sections));
     out.insert("headlines".into(), Value::Array(headlines));
+    if !result.images.is_empty() {
+        let images: Vec<Value> = result
+            .images
+            .iter()
+            .map(|i| {
+                json!({"src": i.src, "alt": i.alt, "fits": stat_json(&i.fits, Kind::Check),
+                       "altMatches": i.alt_matches.as_ref().map(|a| stat_json(a, Kind::Check))})
+            })
+            .collect();
+        out.insert("images".into(), Value::Array(images));
+    }
     out.insert("misses".into(), json!(targets.map(|t| check_targets(result, t)).unwrap_or_default()));
     out.insert("borderline".into(), json!(judged.iter().filter(|j| j.borderline).map(|j| j.key.clone()).collect::<Vec<_>>()));
     out.insert(
@@ -259,7 +277,7 @@ pub fn result_json(result: &Aggregate, targets: Option<&Ordered<Target>>, price:
 mod tests {
     use super::*;
     use crate::questions::Questions;
-    use crate::review::{HeadlineStat, SectionStat};
+    use crate::review::{HeadlineStat, ImageStat, SectionStat};
 
     fn st(mean: f64, spread: f64) -> Stat {
         Stat { mean, min: mean - spread, max: mean + spread }
@@ -282,6 +300,7 @@ mod tests {
             metrics,
             sections: vec![SectionStat { heading: "One".into(), keep: st(6.1, 0.0), clarity: st(6.5, 0.0), wall: st(72.0, 0.0) }],
             headlines: vec![HeadlineStat { text: "Alt".into(), stat: st(6.0, 0.0) }],
+            images: vec![],
         }
     }
 
@@ -376,6 +395,32 @@ mod tests {
         let with_file = result_json(&make_result(8.0, 1, 0.0), None, 0.042, Some("a.md"));
         assert_eq!(with_file.as_object().unwrap().keys().next().unwrap(), "file");
         assert_eq!(with_file["misses"].as_array().unwrap().len(), 0);
+    }
+
+    fn with_images() -> Aggregate {
+        let mut r = make_result(8.0, 1, 0.0);
+        r.images = vec![
+            ImageStat { src: "chart.png".into(), alt: "A chart".into(), fits: st(80.0, 0.0), alt_matches: Some(st(90.0, 0.0)) },
+            ImageStat { src: "https://x.test/b.jpg".into(), alt: String::new(), fits: st(35.0, 0.0), alt_matches: None },
+        ];
+        r
+    }
+
+    #[test]
+    fn images_table_and_json() {
+        let text = format_report(&with_images(), None, 0.042);
+        assert!(text.contains("\nImages (fits its section % yes, alt text matches % yes):"), "{text}");
+        assert!(text.contains("  fits  80%  alt  90%  chart.png"), "{text}");
+        assert!(text.contains("  fits  35%  alt none  https://x.test/b.jpg"), "{text}");
+        assert!(!format_report(&make_result(8.0, 1, 0.0), None, 0.042).contains("Images ("));
+
+        let v = result_json(&with_images(), None, 0.042, None);
+        assert_eq!(v["images"][0]["src"], "chart.png");
+        assert_eq!(v["images"][0]["fits"]["mean"], 80);
+        assert_eq!(v["images"][0]["altMatches"]["mean"], 90);
+        assert!(v["images"][1]["altMatches"].is_null());
+        let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys, ["model", "runs", "metrics", "sections", "headlines", "images", "misses", "borderline", "cost"]);
     }
 
     #[test]

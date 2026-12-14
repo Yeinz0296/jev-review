@@ -105,7 +105,7 @@ pub fn parse_frontmatter(text: &str) -> (HashMap<String, Meta>, String) {
     (meta, lines[end + 1..].join("\n"))
 }
 
-fn fence_line(line: &str) -> bool {
+pub fn fence_line(line: &str) -> bool {
     let t = line.trim_start();
     t.starts_with("```") || t.starts_with("~~~")
 }

@@ -76,6 +76,10 @@
     "clarity": "How easy is `article.sections.SID` to follow for a curious reader who is not a specialist?",
     "headline": "Would someone scrolling a list of articles click on the headline `headlines.HID`, for the article `article`?"
   },
+  "image_questions": {
+    "fits": "Does the image `article.images.IID.image` help the reader follow WHERE, the part of the article it appears in?",
+    "alt": "Does the alt text `article.images.IID.alt` describe what the image `article.images.IID.image` shows?"
+  },
   "targets": {
     "headline": 7,
     "opening": 7,

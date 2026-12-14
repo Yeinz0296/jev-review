@@ -77,6 +77,34 @@ What each one does:
 - `--title` and `--subtitle` replace the title and subtitle from the file.
 - `--price` sets the price for the cost line.
 
+## Check the images (--images)
+
+```sh
+jev-review article.md --images
+jev-review article.md --images --image-base https://lakarteduh.com
+```
+
+With `--images`, Jev also sees the pictures in the article. It answers two questions per image:
+
+1. Does the image fit the part of the article it is in?
+2. Does the alt text describe the image? The tool skips this one when there is no alt text.
+
+The answers appear in an "Images" table and in `--json`. They have no targets, so they do not change the exit code.
+
+Where images come from:
+
+- A path like `images/a.png` is read from disk, next to the article.
+- A full `https://` URL is downloaded.
+- A site path like `/images/a.png` needs `--image-base` with your site's URL.
+
+Limits:
+
+- PNG or JPEG only, each side 280 to 1568 pixels, 16 MiB at most.
+- The tool sends up to 10 images. It skips an image outside the limits and prints a warning.
+- The Images table does not appear with `--compare`.
+
+TypeSafe marks image support as experimental. The questions and the scores can change when Jev changes.
+
 ## How it finds the title
 
 1. It reads `title` and `subtitle` from the frontmatter at the top of the file.

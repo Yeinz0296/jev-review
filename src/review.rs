@@ -1,6 +1,7 @@
 //! Building the questions, reading the answers, and aggregating runs.
 
 use crate::article::{split_sections, Section};
+use crate::images::{base64, find_images, Prepared};
 use crate::http::{post_jev, Http};
 use crate::questions::{err, get, Ordered, Questions, ReviewError, Target, MODEL};
 use serde_json::{json, Map, Value};
@@ -40,6 +41,15 @@ pub struct HeadlineStat {
     pub stat: Stat,
 }
 
+/// One image's checks across runs. `alt_matches` is None when the image has no alt text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImageStat {
+    pub src: String,
+    pub alt: String,
+    pub fits: Stat,
+    pub alt_matches: Option<Stat>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Aggregate {
     pub model: Option<String>,
@@ -48,6 +58,7 @@ pub struct Aggregate {
     pub metrics: Ordered<Metric>,
     pub sections: Vec<SectionStat>,
     pub headlines: Vec<HeadlineStat>,
+    pub images: Vec<ImageStat>,
 }
 
 pub struct Built {
@@ -56,13 +67,30 @@ pub struct Built {
     pub sections: Vec<Section>,
     pub sids: Vec<String>,
     pub hids: Vec<String>,
+    /// Image id, src, alt text, in article order of the --images list.
+    pub images: Vec<(String, String, String)>,
+    /// Reference string -> {format, data_base64}, for the request's `assets`.
+    pub assets: Map<String, Value>,
 }
 
 fn strings(v: &[String]) -> Value {
     Value::Array(v.iter().map(|s| Value::String(s.clone())).collect())
 }
 
-pub fn build_questions(title: &str, deck: &str, body: &str, headlines: &[String], q: &Questions) -> Built {
+/// A reference string that cannot occur in the article by accident.
+fn image_reference(i: usize) -> String {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    format!("jevimg-{:x}{:x}-{i}", std::process::id(), nanos)
+}
+
+pub fn build_questions(
+    title: &str,
+    deck: &str,
+    body: &str,
+    headlines: &[String],
+    q: &Questions,
+    images: &[Prepared],
+) -> Built {
     let defaults = Questions::defaults();
     let (intro, sections) = split_sections(body);
     let sids: Vec<String> = (1..=sections.len()).map(|i| format!("s{i}")).collect();
@@ -83,6 +111,25 @@ pub fn build_questions(title: &str, deck: &str, body: &str, headlines: &[String]
             hs.insert(hid.clone(), Value::String(h.clone()));
         }
         state.insert("headlines".into(), Value::Object(hs));
+    }
+    let mut image_ids = Vec::new();
+    let mut assets = Map::new();
+    if !images.is_empty() {
+        let mut image_state = Map::new();
+        for (n, img) in images.iter().enumerate() {
+            let iid = format!("i{}", n + 1);
+            let reference = image_reference(n + 1);
+            let in_text = |text: &str| find_images(text).iter().any(|(_, src)| src == &img.src);
+            let place = sids
+                .iter()
+                .zip(&sections)
+                .find(|(_, s)| in_text(&s.text))
+                .map_or_else(|| "`article.intro`".to_string(), |(sid, _)| format!("`article.sections.{sid}`"));
+            image_state.insert(iid.clone(), json!({"image": reference, "alt": img.alt}));
+            assets.insert(reference, json!({"type": "image", "format": img.format.wire_name(), "data_base64": base64(&img.data)}));
+            image_ids.push((iid, img.src.clone(), img.alt.clone(), place));
+        }
+        state["article"]["images"] = Value::Object(image_state);
     }
     let opening = if !intro.is_empty() || sections.is_empty() { "`article.intro`" } else { "`article.sections.s1.text`" };
 
@@ -116,7 +163,15 @@ pub fn build_questions(title: &str, deck: &str, body: &str, headlines: &[String]
             json!({"type": "score", "criteria": strings(&headline), "instructions": sq.headline.replace("HID", hid)}),
         );
     }
-    Built { state: Value::Object(state), questions: qs, sections, sids, hids }
+    let iq = &q.image_questions;
+    for (iid, _, alt, place) in &image_ids {
+        qs.insert(format!("imagefit_{iid}"), json!({"type": "noul", "instructions": iq.fits.replace("IID", iid).replace("WHERE", place)}));
+        if !alt.is_empty() {
+            qs.insert(format!("imagealt_{iid}"), json!({"type": "noul", "instructions": iq.alt.replace("IID", iid)}));
+        }
+    }
+    let images = image_ids.into_iter().map(|(iid, src, alt, _)| (iid, src, alt)).collect();
+    Built { state: Value::Object(state), questions: qs, sections, sids, hids, images, assets }
 }
 
 /// round(x, 1): correctly rounded, ties to even on the exact binary value.
@@ -143,6 +198,8 @@ pub struct Run {
     pub checks: Vec<f64>,
     pub sections: Vec<SectionRun>,
     pub headlines: Vec<(String, f64)>,
+    /// Per image: fits % yes, alt-matches % yes (None without alt text).
+    pub images: Vec<(f64, Option<f64>)>,
 }
 
 pub fn parse_run(res: &Value, b: &Built, headlines: &[String], q: &Questions) -> Result<Run, ReviewError> {
@@ -181,6 +238,16 @@ pub fn parse_run(res: &Value, b: &Built, headlines: &[String], q: &Questions) ->
         let k = format!("headline_{hid}");
         hl.push((h.clone(), to_ten(get_num(&k, "score")?, n_crit(&k))));
     }
+    let mut imgs = Vec::new();
+    for (iid, _, alt) in &b.images {
+        let fits = (get_num(&format!("imagefit_{iid}"), "noul")? * 100.0).round_ties_even();
+        let alt_matches = if alt.is_empty() {
+            None
+        } else {
+            Some((get_num(&format!("imagealt_{iid}"), "noul")? * 100.0).round_ties_even())
+        };
+        imgs.push((fits, alt_matches));
+    }
     Ok(Run {
         model: res.get("model").and_then(Value::as_str).map(String::from),
         input_tokens: res
@@ -191,6 +258,7 @@ pub fn parse_run(res: &Value, b: &Built, headlines: &[String], q: &Questions) ->
         checks,
         sections,
         headlines: hl,
+        images: imgs,
     })
 }
 
@@ -242,7 +310,22 @@ pub fn aggregate(runs: &[Run], q: &Questions) -> Aggregate {
         metrics,
         sections,
         headlines,
+        images: Vec::new(),
     }
+}
+
+/// Per-image stats across runs, matched to the images that were sent.
+fn image_stats(runs: &[Run], b: &Built) -> Vec<ImageStat> {
+    b.images
+        .iter()
+        .enumerate()
+        .map(|(i, (_, src, alt))| ImageStat {
+            src: src.clone(),
+            alt: alt.clone(),
+            fits: stat(&runs.iter().map(|r| r.images[i].0).collect::<Vec<_>>(), true),
+            alt_matches: runs[0].images[i].1.map(|_| stat(&runs.iter().filter_map(|r| r.images[i].1).collect::<Vec<_>>(), true)),
+        })
+        .collect()
 }
 
 pub fn review(
@@ -252,19 +335,27 @@ pub fn review(
     headlines: &[String],
     runs: usize,
     q: &Questions,
+    images: &[Prepared],
 ) -> Result<Aggregate, ReviewError> {
     let (title, deck, body) = article;
-    let built = build_questions(title, deck, body, headlines, q);
-    let payload = json!({"model": MODEL, "state": built.state, "questions": built.questions});
+    let built = build_questions(title, deck, body, headlines, q, images);
+    let mut payload = json!({"model": MODEL, "state": built.state, "questions": built.questions});
+    let mut headers: Vec<(&str, &str)> = Vec::new();
+    if !built.assets.is_empty() {
+        payload["assets"] = Value::Object(built.assets.clone());
+        headers.push(("TypeSafe-Danger-Zone-Images", "true"));
+    }
     let mut parsed = Vec::new();
     for i in 0..runs {
         if runs > 1 {
             eprintln!("jev-review: run {}/{}", i + 1, runs);
         }
-        let res = post_jev(http, api_key, &payload)?;
+        let res = post_jev(http, api_key, &payload, &headers)?;
         parsed.push(parse_run(&res, &built, headlines, q)?);
     }
-    Ok(aggregate(&parsed, q))
+    let mut agg = aggregate(&parsed, q);
+    agg.images = image_stats(&parsed, &built);
+    Ok(agg)
 }
 
 // ---------------------------------------------------------------- targets
@@ -341,7 +432,7 @@ pub mod tests {
 
     fn built(body: &str, headlines: &[String]) -> (Built, Questions) {
         let q = Questions::defaults();
-        (build_questions("T", "S", body, headlines, &q), q)
+        (build_questions("T", "S", body, headlines, &q, &[]), q)
     }
 
     #[test]
@@ -350,7 +441,7 @@ pub mod tests {
         for (k, label, kind, mean) in [("a", "A", Kind::Score, 6.9), ("b", "B", Kind::Check, 25.0), ("c", "C", Kind::Check, 45.0)] {
             metrics.push((k.into(), Metric { label: label.into(), kind, level: None, stat: metric(mean, mean, mean) }));
         }
-        let r = Aggregate { model: None, runs: 1, input_tokens: vec![], metrics, sections: vec![], headlines: vec![] };
+        let r = Aggregate { model: None, runs: 1, input_tokens: vec![], metrics, sections: vec![], headlines: vec![], images: vec![] };
         let targets = vec![("a".into(), Target::Min(7.0)), ("b".into(), Target::Max(30.0)), ("c".into(), Target::Max(30.0))];
         let misses = check_targets(&r, &targets);
         assert_eq!(misses, ["A: 6.9 (target >= 7)", "C: 45 (target <= 30)"]);
@@ -372,7 +463,7 @@ pub mod tests {
     #[test]
     fn borderline_miss_text() {
         let m = Metric { label: "A".into(), kind: Kind::Score, level: None, stat: metric(6.7, 6.5, 7.2) };
-        let r = Aggregate { model: None, runs: 3, input_tokens: vec![], metrics: vec![("a".into(), m)], sections: vec![], headlines: vec![] };
+        let r = Aggregate { model: None, runs: 3, input_tokens: vec![], metrics: vec![("a".into(), m)], sections: vec![], headlines: vec![], images: vec![] };
         let miss = check_targets(&r, &vec![("a".into(), Target::Min(7.0))]);
         assert!(miss[0].ends_with("(borderline)"));
     }
@@ -433,7 +524,7 @@ pub mod tests {
             calls: RefCell<Vec<Value>>,
         }
         impl Http for Fake {
-            fn post(&self, _: &str, _: &str, body: &str) -> Result<HttpResponse, String> {
+            fn post(&self, _: &str, _: &str, body: &str, _: &[(&str, &str)]) -> Result<HttpResponse, String> {
                 let payload: Value = serde_json::from_str(body).unwrap();
                 let res = fake_response(payload["questions"].as_object().unwrap(), 3.0, 0.2, 1000);
                 self.calls.borrow_mut().push(payload);
@@ -443,11 +534,70 @@ pub mod tests {
 
         let fake = Fake { calls: RefCell::new(Vec::new()) };
         let article = ("T".to_string(), "S".to_string(), "Intro\n\n## One\n\ntext".to_string());
-        let agg = review(&fake, "key", &article, &[], 3, &Questions::defaults()).unwrap();
+        let agg = review(&fake, "key", &article, &[], 3, &Questions::defaults(), &[]).unwrap();
         let calls = fake.calls.borrow();
         assert_eq!(calls.len(), 3);
         assert_eq!(calls[0]["model"], "jev-latest");
         assert_eq!(get(&agg.metrics, "headline").unwrap().stat.mean, 7.5);
+    }
+
+    fn photo(src: &str, alt: &str) -> crate::images::Prepared {
+        crate::images::Prepared {
+            src: src.into(),
+            alt: alt.into(),
+            format: crate::images::Format::Png,
+            data: crate::images::tests::png(800, 600),
+        }
+    }
+
+    #[test]
+    fn images_go_in_state_assets_and_questions() {
+        let q = Questions::defaults();
+        let body = "Intro ![](top.png)\n\n## One\n\nText ![A chart](chart.png)";
+        let b = build_questions("T", "S", body, &[], &q, &[photo("chart.png", "A chart"), photo("top.png", "")]);
+        let i1 = &b.state["article"]["images"]["i1"];
+        let reference = i1["image"].as_str().unwrap();
+        assert_eq!(i1["alt"], "A chart");
+        assert_eq!(b.assets[reference]["format"], "png");
+        assert!(b.assets[reference]["data_base64"].as_str().unwrap().starts_with("iVBORw0KGgo"));
+        assert!(b.questions["imagefit_i1"]["instructions"].as_str().unwrap().contains("`article.sections.s1`"));
+        assert!(b.questions["imagefit_i2"]["instructions"].as_str().unwrap().contains("`article.intro`"));
+        assert_eq!(b.questions["imagealt_i1"]["type"], "noul");
+        assert!(b.questions.get("imagealt_i2").is_none(), "no alt text, no alt question");
+        assert_eq!(b.assets.len(), 2);
+        // the reference is only in the state, so each image is sent once
+        assert!(!serde_json::to_string(&b.questions).unwrap().contains(reference));
+    }
+
+    #[test]
+    fn review_sends_the_header_and_reports_each_image() {
+        use crate::http::HttpResponse;
+        use std::cell::RefCell;
+
+        struct Fake {
+            headers: RefCell<Vec<Vec<(String, String)>>>,
+        }
+        impl Http for Fake {
+            fn post(&self, _: &str, _: &str, body: &str, headers: &[(&str, &str)]) -> Result<HttpResponse, String> {
+                let payload: Value = serde_json::from_str(body).unwrap();
+                self.headers.borrow_mut().push(headers.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect());
+                let res = fake_response(payload["questions"].as_object().unwrap(), 3.0, 0.8, 1000);
+                Ok(HttpResponse { status: 200, retry_after: None, body: res.to_string() })
+            }
+        }
+        let fake = Fake { headers: RefCell::new(Vec::new()) };
+        let article = ("T".to_string(), "S".to_string(), "Intro\n\n## One\n\n![A chart](chart.png)".to_string());
+        let q = Questions::defaults();
+        let agg = review(&fake, "key", &article, &[], 2, &q, &[photo("chart.png", "A chart")]).unwrap();
+        assert_eq!(fake.headers.borrow()[0], vec![("TypeSafe-Danger-Zone-Images".to_string(), "true".to_string())]);
+        assert_eq!(agg.images.len(), 1);
+        assert_eq!(agg.images[0].src, "chart.png");
+        assert_eq!(agg.images[0].fits.mean, 80.0);
+        assert_eq!(agg.images[0].alt_matches.unwrap().mean, 80.0);
+
+        let plain = review(&fake, "key", &article, &[], 1, &q, &[]).unwrap();
+        assert!(plain.images.is_empty());
+        assert!(fake.headers.borrow()[2].is_empty(), "no images, no header");
     }
 
     #[test]

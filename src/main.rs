@@ -6,6 +6,7 @@
 mod article;
 mod env;
 mod http;
+mod images;
 mod questions;
 mod report;
 mod review;
@@ -58,6 +59,12 @@ struct Cli {
     /// Print JSON instead of text
     #[arg(long)]
     json: bool,
+    /// Send the article's PNG/JPEG images to Jev and check each one (TypeSafe marks images experimental)
+    #[arg(long)]
+    images: bool,
+    /// Site URL for image paths that start with / (needs --images)
+    #[arg(long, value_name = "URL")]
+    image_base: Option<String>,
 }
 
 fn basename(path: &str) -> String {
@@ -80,6 +87,9 @@ fn run(
     if compare.is_some() && (!args.headline.is_empty() || args.title.is_some() || args.subtitle.is_some()) {
         return err("--headline, --title and --subtitle work with a single file, not --compare");
     }
+    if args.image_base.is_some() && !args.images {
+        return err("--image-base needs --images");
+    }
     let mut q = Questions::defaults();
     if let Some(path) = &args.config {
         q = q.with_config(&load_config(path)?)?;
@@ -96,8 +106,20 @@ fn run(
     let key = find_key()?;
     let headlines: Vec<String> = args.headline.iter().take(5).cloned().collect();
     let mut results = Vec::new();
-    for article in &articles {
-        results.push(review::review(http, &key, article, &headlines, args.runs as usize, &q)?);
+    for (article, f) in articles.iter().zip(&files) {
+        let mut imgs = Vec::new();
+        if args.images {
+            let dir = Path::new(f).parent().unwrap_or(Path::new("."));
+            let (ok, warnings) = images::prepare(&article.2, dir, args.image_base.as_deref(), http);
+            for w in &warnings {
+                eprintln!("jev-review: {f}: skipped image {w}");
+            }
+            if ok.is_empty() && warnings.is_empty() {
+                eprintln!("jev-review: {f}: --images found no images");
+            }
+            imgs = ok;
+        }
+        results.push(review::review(http, &key, article, &headlines, args.runs as usize, &q, &imgs)?);
     }
 
     let mut names: Vec<String> = files.iter().map(|f| basename(f)).collect();
@@ -175,7 +197,7 @@ mod tests {
     }
 
     impl Http for Fake {
-        fn post(&self, _: &str, _: &str, body: &str) -> Result<HttpResponse, String> {
+        fn post(&self, _: &str, _: &str, body: &str, _: &[(&str, &str)]) -> Result<HttpResponse, String> {
             let n = *self.calls.borrow();
             *self.calls.borrow_mut() += 1;
             let payload: Value = serde_json::from_str(body).unwrap();
@@ -255,6 +277,29 @@ mod tests {
         assert!(go(Cli { file: Some(a.clone()), compare: Some(vec![a]), runs: 1, ..Default::default() }, vec![3.0]).0.is_err());
         let missing = d.join("nope.md").to_str().unwrap().to_string();
         assert!(go(Cli { file: Some(missing), runs: 1, ..Default::default() }, vec![3.0]).0.is_err());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn images_flag_sends_and_reports_images() {
+        let (d, a, _) = setup("cli-images");
+        std::fs::write(d.join("chart.png"), images::tests::png(800, 600)).unwrap();
+        std::fs::write(&a, format!("{ARTICLE}\n![A chart](chart.png)\n")).unwrap();
+        let (res, out, calls) = go(Cli { file: Some(a.clone()), runs: 1, images: true, ..Default::default() }, vec![3.0]);
+        assert_eq!(res, Ok(0));
+        assert_eq!(calls, 1);
+        assert!(out.contains("Images (fits its section"), "{out}");
+        assert!(out.contains("chart.png"), "{out}");
+        let (_, plain, _) = go(Cli { file: Some(a), runs: 1, ..Default::default() }, vec![3.0]);
+        assert!(!plain.contains("Images ("), "off without --images");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn image_base_needs_images() {
+        let (d, a, _) = setup("cli-image-base");
+        let args = Cli { file: Some(a), runs: 1, image_base: Some("https://site.test".into()), ..Default::default() };
+        assert!(go(args, vec![3.0]).0.unwrap_err().0.contains("--images"));
         std::fs::remove_dir_all(d).unwrap();
     }
 
