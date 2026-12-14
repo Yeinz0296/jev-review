@@ -1,31 +1,22 @@
 # jev-review
 
-jev-review scores a draft article the way an editor would: headline, opening, clarity and whether a reader gets to the end. It also runs yes/no checks, such as "reads as AI-written" and "long stretch with no heading, image or code". The scoring is done by Jev, TypeSafe's System One model, in one cheap API call per run. It is a single Python file with no dependencies.
+jev-review scores a draft article the way an editor would: headline, opening, clarity and whether a reader gets to the end. It also runs yes/no checks, such as "reads as AI-written" and "long stretch with no heading, image or code". The scoring is done by Jev, TypeSafe's System One model, in one cheap API call per run. It is a small Rust command-line tool.
 
 ## Install
 
-```sh
-pipx install git+https://github.com/Yeinz0296/jev-review
-uvx --from git+https://github.com/Yeinz0296/jev-review jev-review article.md
-```
-
-Or download `jev_review.py` and run `python jev_review.py article.md`. Python 3.9 or newer.
-
-## Rust version
-
-The same tool also exists in Rust, in the `rust/` folder. It takes the same flags, sends the same questions and prints the same output, so use whichever language you already have installed. The Python file is still the one to pick if you only want a single file to download.
+You need a Rust toolchain ([rustup.rs](https://rustup.rs)).
 
 ```sh
-cargo install --git https://github.com/Yeinz0296/jev-review jev-review
+cargo install --git https://github.com/Yeinz0296/jev-review
 ```
 
 To build from source:
 
 ```sh
-cd rust && cargo build --release
+cargo build --release
 ```
 
-The binary ends up in `rust/target/release/jev-review`. Both versions read their default questions and targets from `questions.json` at the root of the repo. The Rust build embeds that file, and the Python file keeps its own copy so it still works as a single download. A Python test checks that the two match.
+The binary ends up in `target/release/jev-review`. The default questions and targets come from `questions.json` at the root of the repo, which is embedded in the binary at build time. To change them without rebuilding, use `--config`.
 
 ## API key
 
@@ -110,14 +101,14 @@ Jev scores move a few points between identical runs, so one number can sit on ei
 ## Tests
 
 ```sh
-python -m unittest discover -s tests -v
+cargo test
 ```
 
-The tests make no network calls. For the Rust version, run `cargo test` in `rust/`; it makes no network calls either.
+The tests make no network calls.
 
 ## Background
 
-This is a Python port of the copy-review panel on my own site. The article [I hired an intern for my AI agents](https://hazrien.com/articles/jev-cutting-coding-agent-tokens) was written and scored with it. TypeSafe's docs are at [docs.typesafe.ai](https://docs.typesafe.ai).
+This is a port of the copy-review panel on my own site. The article [I hired an intern for my AI agents](https://hazrien.com/articles/jev-cutting-coding-agent-tokens) was written and scored with it. TypeSafe's docs are at [docs.typesafe.ai](https://docs.typesafe.ai).
 
 ## Licence
 
