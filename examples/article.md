@@ -22,10 +22,10 @@ The scoring comes from Jev, a hosted model from TypeSafe. Jev does not write tex
 
 The quickest way in is a prebuilt binary. Download the file for your system from the [Releases page](https://github.com/Yeinz0296/jev-review/releases/latest), unpack it, and put `jev-review` on your `PATH`. There are builds for Linux, macOS and Windows.
 
-If you already have Rust, install from source instead:
+If you already have Rust, install it from crates.io instead:
 
 ```sh
-cargo install --git https://github.com/Yeinz0296/jev-review
+cargo install jev-review
 ```
 
 To build from a local checkout instead, run `cargo build --release`. That writes `target/release/jev-review` with the default `questions.json` baked into the binary, and `cargo test` runs offline with no network calls.
