@@ -1,11 +1,12 @@
 //! Building the questions, reading the answers, and aggregating runs.
 
-use crate::article::split_sections;
+use crate::article::{split_sections, Article};
 use crate::images::{base64, mark, Prepared};
 use crate::items::{self, Item, ItemKind};
 use crate::http::{post_jev, Http};
 use crate::questions::{err, Ordered, Questions, ReviewError, MODEL};
 use serde_json::{json, Map, Value};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -210,17 +211,52 @@ pub fn aggregate(runs: &[Run], b: &Built, q: &Questions) -> Aggregate {
     }
 }
 
-pub fn review(
-    http: &dyn Http,
-    api_key: &str,
-    article: &(String, String, String),
-    headlines: &[String],
-    runs: usize,
-    q: &Questions,
-    images: &[Prepared],
-) -> Result<Aggregate, ReviewError> {
-    let (title, deck, body) = article;
-    let built = build_questions(title, deck, body, headlines, q, images);
+/// Where `--images` loads the article's images from.
+#[derive(Debug, Clone, Default)]
+pub struct ImageSource {
+    /// The article's folder, for relative paths.
+    pub dir: PathBuf,
+    /// Site URL for paths that start with /.
+    pub base: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// Other headlines to score, besides the title.
+    pub headlines: Vec<String>,
+    /// Calls to make. Must be 1 or more.
+    pub runs: usize,
+    /// Send the article's images, loaded from here. None: send no images.
+    pub images: Option<ImageSource>,
+}
+
+/// One article's result, and the messages about it for the user (skipped or resized images).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reviewed {
+    pub result: Aggregate,
+    pub warnings: Vec<String>,
+}
+
+/// Score one article: load its images if asked, then make `runs` calls to Jev.
+pub fn review(http: &dyn Http, api_key: &str, article: &Article, opts: &Options, q: &Questions) -> Result<Reviewed, ReviewError> {
+    let mut warnings = Vec::new();
+    let images = match &opts.images {
+        Some(source) => {
+            let (ready, notes) = crate::images::prepare(&article.body, &source.dir, source.base.as_deref(), http);
+            if ready.is_empty() && notes.is_empty() {
+                warnings.push("--images found no images".to_string());
+            }
+            warnings.extend(notes);
+            ready
+        }
+        None => Vec::new(),
+    };
+    let built = build_questions(&article.title, &article.subtitle, &article.body, &opts.headlines, q, &images);
+    for img in &images {
+        if !built.items.iter().any(|it| it.kind == "image" && it.name == img.src) {
+            warnings.push(format!("not placed {}: not found outside code blocks", img.src));
+        }
+    }
     let mut payload = json!({"model": MODEL, "state": built.state, "questions": built.questions});
     let mut headers: Vec<(&str, &str)> = Vec::new();
     if !built.assets.is_empty() {
@@ -228,14 +264,14 @@ pub fn review(
         headers.push(("TypeSafe-Danger-Zone-Images", "true"));
     }
     let mut parsed = Vec::new();
-    for i in 0..runs {
-        if runs > 1 {
-            eprintln!("jev-review: run {}/{}", i + 1, runs);
+    for i in 0..opts.runs {
+        if opts.runs > 1 {
+            eprintln!("jev-review: run {}/{}", i + 1, opts.runs);
         }
         let res = post_jev(http, api_key, &payload, &headers)?;
         parsed.push(parse_run(&res, &built, q)?);
     }
-    Ok(aggregate(&parsed, &built, q))
+    Ok(Reviewed { result: aggregate(&parsed, &built, q), warnings })
 }
 
 #[cfg(test)]
@@ -327,8 +363,8 @@ pub mod tests {
         }
 
         let fake = Fake { calls: RefCell::new(Vec::new()) };
-        let article = ("T".to_string(), "S".to_string(), "Intro\n\n## One\n\ntext".to_string());
-        let agg = review(&fake, "key", &article, &[], 3, &Questions::defaults(), &[]).unwrap();
+        let article = Article { title: "T".into(), subtitle: "S".into(), body: "Intro\n\n## One\n\ntext".into() };
+        let agg = review(&fake, "key", &article, &Options { runs: 3, ..Default::default() }, &Questions::defaults()).unwrap().result;
         let calls = fake.calls.borrow();
         assert_eq!(calls.len(), 3);
         assert_eq!(calls[0]["model"], "jev-latest");
@@ -385,9 +421,14 @@ pub mod tests {
             }
         }
         let fake = Fake { headers: RefCell::new(Vec::new()) };
-        let article = ("T".to_string(), "S".to_string(), "Intro\n\n## One\n\n![A chart](chart.png)".to_string());
+        let dir = crate::env::tests::temp_dir("review-images");
+        std::fs::write(dir.join("chart.png"), crate::images::tests::png(800, 600)).unwrap();
+        let article = Article { title: "T".into(), subtitle: "S".into(), body: "Intro\n\n## One\n\n![A chart](chart.png)".into() };
         let q = Questions::defaults();
-        let agg = review(&fake, "key", &article, &[], 2, &q, &[photo("chart.png", "A chart")]).unwrap();
+        let with_images = Options { runs: 2, images: Some(ImageSource { dir: dir.clone(), base: None }), ..Default::default() };
+        let reviewed = review(&fake, "key", &article, &with_images, &q).unwrap();
+        assert!(reviewed.warnings.is_empty(), "{:?}", reviewed.warnings);
+        let agg = reviewed.result;
         assert_eq!(fake.headers.borrow()[0], vec![("TypeSafe-Danger-Zone-Images".to_string(), "true".to_string())]);
         let images: Vec<_> = agg.items.iter().filter(|it| it.kind == "image").collect();
         assert_eq!(images.len(), 1);
@@ -395,9 +436,10 @@ pub mod tests {
         assert_eq!(get(&images[0].metrics, "fits").unwrap().stat.mean, 80.0);
         assert_eq!(get(&images[0].metrics, "alt").unwrap().stat.mean, 80.0);
 
-        let plain = review(&fake, "key", &article, &[], 1, &q, &[]).unwrap();
+        let plain = review(&fake, "key", &article, &Options { runs: 1, ..Default::default() }, &q).unwrap().result;
         assert!(plain.items.iter().all(|it| it.kind != "image"));
         assert!(fake.headers.borrow()[2].is_empty(), "no images, no header");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -408,6 +450,31 @@ pub mod tests {
         assert_eq!(b.state["article"]["intro"], "Intro\n\n```md\n![](chart.png)\n```");
         assert_eq!(b.state["article"]["sections"]["s2"]["text"], "![A chart](chart.png) jevimg-01");
         assert!(b.questions["image_fits_i1"]["instructions"].as_str().unwrap().contains("`article.sections.s2`"));
+    }
+
+    #[test]
+    fn review_warns_about_images_it_does_not_send() {
+        struct Fake;
+        impl Http for Fake {
+            fn post(&self, _: &str, _: &str, body: &str, _: &[(&str, &str)]) -> Result<crate::http::HttpResponse, String> {
+                let payload: Value = serde_json::from_str(body).unwrap();
+                let res = fake_response(payload["questions"].as_object().unwrap(), 3.0, 0.5, 10);
+                Ok(crate::http::HttpResponse { status: 200, retry_after: None, body: res.to_string() })
+            }
+        }
+        let dir = crate::env::tests::temp_dir("review-warnings");
+        let opts = Options { runs: 1, images: Some(ImageSource { dir: dir.clone(), base: None }), ..Default::default() };
+        let q = Questions::defaults();
+        let article = |body: &str| Article { title: "T".into(), subtitle: String::new(), body: body.into() };
+
+        let none = review(&Fake, "key", &article("No images here."), &opts, &q).unwrap();
+        assert_eq!(none.warnings, vec!["--images found no images".to_string()]);
+
+        let missing = review(&Fake, "key", &article("![](gone.png)"), &opts, &q).unwrap();
+        assert_eq!(missing.warnings.len(), 1);
+        assert!(missing.warnings[0].starts_with("skipped gone.png: "), "{:?}", missing.warnings);
+        assert!(missing.result.items.iter().all(|it| it.kind != "image"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

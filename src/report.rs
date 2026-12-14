@@ -258,6 +258,19 @@ fn item_json(item: &crate::items::Item, kind: &ItemKind) -> Value {
     Value::Object(o)
 }
 
+/// The `--compare --json` output: one `result_json` per file, and whether each file meets
+/// every target (null when there are no grades).
+pub fn compare_json(results: &[Aggregate], grades: &[Option<Grade>], files: &[String], price: f64) -> Value {
+    let each: Vec<Value> =
+        results.iter().zip(grades).zip(files).map(|((r, g), f)| result_json(r, g.as_ref(), price, Some(f))).collect();
+    let passed = if grades.iter().all(Option::is_none) {
+        Value::Null
+    } else {
+        json!(grades.iter().map(|g| g.as_ref().is_some_and(Grade::passed)).collect::<Vec<_>>())
+    };
+    json!({"files": each, "passed": passed})
+}
+
 pub fn result_json(result: &Aggregate, grade: Option<&Grade>, price: f64, path: Option<&str>) -> Value {
     let mut metrics = Map::new();
     for (k, m) in &result.metrics {

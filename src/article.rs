@@ -151,9 +151,17 @@ pub fn pull_heading(body: &str) -> (String, String) {
     (String::new(), body.to_string())
 }
 
-/// Return (title, subtitle, body). Flags win over frontmatter; with no title
-/// the first `# ` heading becomes the title and leaves the body.
-pub fn read_article(path: &str, title: Option<&str>, subtitle: Option<&str>) -> Result<(String, String, String), ReviewError> {
+/// An article as Jev reads it: the title and subtitle, and the Markdown body after them.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Article {
+    pub title: String,
+    pub subtitle: String,
+    pub body: String,
+}
+
+/// Flags win over frontmatter. With no title, the first `# ` heading becomes the title
+/// and leaves the body.
+pub fn read_article(path: &str, title: Option<&str>, subtitle: Option<&str>) -> Result<Article, ReviewError> {
     let bytes = std::fs::read(path).map_err(|e| ReviewError(format!("{path}: {e}")))?;
     let text = match String::from_utf8(bytes) {
         Ok(t) => t.replace("\r\n", "\n"),
@@ -162,7 +170,7 @@ pub fn read_article(path: &str, title: Option<&str>, subtitle: Option<&str>) -> 
     Ok(article_from_text(&text, title, subtitle))
 }
 
-pub fn article_from_text(text: &str, title: Option<&str>, subtitle: Option<&str>) -> (String, String, String) {
+pub fn article_from_text(text: &str, title: Option<&str>, subtitle: Option<&str>) -> Article {
     let (meta, mut body) = parse_frontmatter(text);
     let text_of = |k: &str| meta.get(k).map(Meta::as_text).unwrap_or_default();
     let mut t = match title {
@@ -178,7 +186,7 @@ pub fn article_from_text(text: &str, title: Option<&str>, subtitle: Option<&str>
         Some(s) => s.to_string(),
         None => text_of("subtitle"),
     };
-    (t, sub, body)
+    Article { title: t, subtitle: sub, body }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -250,17 +258,17 @@ mod tests {
     #[test]
     fn heading_fallback_and_overrides() {
         let text = "# My Heading\n\nIntro\n\n## Part\n\ntext\n";
-        let (t, s, body) = article_from_text(text, None, None);
+        let Article { title: t, subtitle: s, body } = article_from_text(text, None, None);
         assert_eq!((t.as_str(), s.as_str()), ("My Heading", ""));
         assert!(!body.contains("My Heading"));
         assert!(body.contains("## Part"));
-        let (t, s, _) = article_from_text(text, Some("Flag"), Some("Sub"));
+        let Article { title: t, subtitle: s, .. } = article_from_text(text, Some("Flag"), Some("Sub"));
         assert_eq!((t.as_str(), s.as_str()), ("Flag", "Sub"));
     }
 
     #[test]
     fn frontmatter_title_keeps_h1() {
-        let (t, _, body) = article_from_text("---\ntitle: FM\n---\n# Heading\ntext", None, None);
+        let Article { title: t, body, .. } = article_from_text("---\ntitle: FM\n---\n# Heading\ntext", None, None);
         assert_eq!(t, "FM");
         assert!(body.contains("# Heading"));
     }

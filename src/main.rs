@@ -17,7 +17,6 @@ use clap::Parser;
 use grade::Grade;
 use http::{Http, UreqHttp};
 use questions::{err, load_config, Questions, ReviewError, PRICE_PER_MTOK};
-use serde_json::json;
 use std::io::Write;
 use std::path::Path;
 
@@ -107,28 +106,21 @@ fn run(
         articles.push(article::read_article(f, args.title.as_deref(), args.subtitle.as_deref())?);
     }
     let key = find_key()?;
-    let headlines: Vec<String> = args.headline.iter().take(5).cloned().collect();
     let mut results = Vec::new();
     for (article, f) in articles.iter().zip(&files) {
-        let mut imgs = Vec::new();
-        if args.images {
-            let dir = Path::new(f).parent().unwrap_or(Path::new("."));
-            let (ok, warnings) = images::prepare(&article.2, dir, args.image_base.as_deref(), http);
-            for w in &warnings {
-                eprintln!("jev-review: {f}: {w}");
-            }
-            if ok.is_empty() && warnings.is_empty() {
-                eprintln!("jev-review: {f}: --images found no images");
-            }
-            imgs = ok;
+        let opts = review::Options {
+            headlines: args.headline.iter().take(5).cloned().collect(),
+            runs: args.runs as usize,
+            images: args.images.then(|| review::ImageSource {
+                dir: Path::new(f).parent().unwrap_or(Path::new(".")).to_path_buf(),
+                base: args.image_base.clone(),
+            }),
+        };
+        let reviewed = review::review(http, &key, article, &opts, &q)?;
+        for w in &reviewed.warnings {
+            eprintln!("jev-review: {f}: {w}");
         }
-        let result = review::review(http, &key, article, &headlines, args.runs as usize, &q, &imgs)?;
-        for img in &imgs {
-            if !result.items.iter().any(|it| it.kind == "image" && it.name == img.src) {
-                eprintln!("jev-review: {f}: not placed {}: not found outside code blocks", img.src);
-            }
-        }
-        results.push(result);
+        results.push(reviewed.result);
     }
 
     let mut names: Vec<String> = files.iter().map(|f| basename(f)).collect();
@@ -139,21 +131,14 @@ fn run(
         names = files.clone();
     }
     let grades: Vec<Option<Grade>> = results.iter().map(|r| targets.map(|t| Grade::of(r, t))).collect();
-    let code = grade::exit_code(&grades);
-    let (text, data);
-    if compare.is_some() {
-        text = report::format_compare(&names, &results, &grades, args.price);
-        let files_json: Vec<_> =
-            results.iter().zip(&grades).zip(&files).map(|((r, g), f)| report::result_json(r, g.as_ref(), args.price, Some(f))).collect();
-        let passed = match targets {
-            Some(_) => json!(grades.iter().map(|g| g.as_ref().is_some_and(Grade::passed)).collect::<Vec<_>>()),
-            None => json!(null),
-        };
-        data = json!({"files": files_json, "passed": passed});
+    let (text, data) = if compare.is_some() {
+        (report::format_compare(&names, &results, &grades, args.price), report::compare_json(&results, &grades, &files, args.price))
     } else {
-        text = report::format_report(&results[0], grades[0].as_ref(), args.price);
-        data = report::result_json(&results[0], grades[0].as_ref(), args.price, None);
-    }
+        (
+            report::format_report(&results[0], grades[0].as_ref(), args.price),
+            report::result_json(&results[0], grades[0].as_ref(), args.price, None),
+        )
+    };
     let shown = if args.json { serde_json::to_string_pretty(&data).unwrap_or_default() } else { text.clone() };
     writeln!(out, "{shown}").map_err(|e| ReviewError(e.to_string()))?;
     if let Some(log) = &args.log {
@@ -164,7 +149,7 @@ fn run(
         };
         report::write_log(log, &label, &text)?;
     }
-    Ok(code)
+    Ok(grade::exit_code(&grades))
 }
 
 fn main() {
@@ -253,6 +238,12 @@ mod tests {
         assert_eq!(calls, 2);
         assert!(out.contains("a.md"));
         assert_eq!(go(args(), vec![1.0]).0, Ok(1));
+        let (_, out, _) = go(Cli { json: true, ..args() }, vec![1.0, 3.2]);
+        let data: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(data["passed"], serde_json::json!([false, true]));
+        assert_eq!(data["files"][1]["file"], b.as_str());
+        let (_, out, _) = go(Cli { json: true, no_targets: true, ..args() }, vec![1.0]);
+        assert!(serde_json::from_str::<Value>(&out).unwrap()["passed"].is_null());
         std::fs::remove_dir_all(d).unwrap();
     }
 
