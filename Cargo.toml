@@ -12,5 +12,10 @@ exclude = [".github/", "docs/", ".env.example", "examples/article.md", "examples
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 ureq = "3.5.2"
+
+# Image resizing is slow unoptimized; build dependencies optimized even in debug and test builds.
+[profile.dev.package."*"]
+opt-level = 3

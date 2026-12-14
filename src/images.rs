@@ -133,6 +133,61 @@ pub fn check(data: &[u8]) -> Result<Format, String> {
     Ok(format)
 }
 
+/// The size to send a `w` x `h` image at: shrunk to fit 1568, small sides raised to 280,
+/// same proportions. None when no size fits (a very long, thin image).
+pub fn fit(w: u32, h: u32) -> Option<(u32, u32)> {
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let (min, max) = (f64::from(MIN_SIDE), f64::from(MAX_SIDE));
+    let (mut nw, mut nh) = (f64::from(w), f64::from(h));
+    let shrink = (max / nw).min(max / nh).min(1.0);
+    nw *= shrink;
+    nh *= shrink;
+    let grow = (min / nw).max(min / nh).max(1.0);
+    let (nw, nh) = ((nw * grow).round() as u32, (nh * grow).round() as u32);
+    let ok = |side: u32| (MIN_SIDE..=MAX_SIDE).contains(&side);
+    (ok(nw) && ok(nh)).then_some((nw, nh))
+}
+
+/// Make `data` sendable: unchanged if it already fits Jev's limits, else decoded, resized
+/// and encoded again (JPEG stays JPEG, everything else becomes PNG). The note says what changed.
+pub fn normalize(data: &[u8]) -> Result<(Format, Vec<u8>, Option<String>), String> {
+    use image::ImageFormat as F;
+    if let Ok(format) = check(data) {
+        return Ok((format, data.to_vec(), None));
+    }
+    let source = image::guess_format(data).ok();
+    let name = match source {
+        Some(F::Png) => "PNG",
+        Some(F::Jpeg) => "JPEG",
+        Some(F::Gif) => "GIF",
+        Some(F::WebP) => "WebP",
+        _ => return Err("not a PNG, JPEG, GIF or WebP file".to_string()),
+    };
+    let img = image::load_from_memory(data).map_err(|e| format!("cannot read this {name}: {e}"))?;
+    let (w, h) = (img.width(), img.height());
+    let (nw, nh) = fit(w, h).ok_or_else(|| format!("{w}x{h} pixels, too long and thin to fit {MIN_SIDE} to {MAX_SIDE} on each side"))?;
+    let img = if (nw, nh) == (w, h) { img } else { img.resize_exact(nw, nh, image::imageops::FilterType::Lanczos3) };
+    let mut out = Vec::new();
+    let format = if source == Some(F::Jpeg) {
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90);
+        img.to_rgb8().write_with_encoder(encoder).map_err(|e| e.to_string())?;
+        Format::Jpeg
+    } else {
+        img.write_to(&mut std::io::Cursor::new(&mut out), F::Png).map_err(|e| e.to_string())?;
+        Format::Png
+    };
+    if out.len() > MAX_BYTES {
+        return Err(format!("still over 16 MiB at {nw}x{nh}"));
+    }
+    let note = match (source, format) {
+        (Some(F::Png), Format::Png) | (Some(F::Jpeg), Format::Jpeg) => format!("resized {w}x{h} to {nw}x{nh}"),
+        _ => format!("converted {name} {w}x{h} to PNG {nw}x{nh}"),
+    };
+    Ok((format, out, Some(note)))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Source {
     File(PathBuf),
@@ -156,14 +211,15 @@ pub fn resolve(src: &str, article_dir: &Path, base: Option<&str>) -> Result<Sour
     Ok(Source::File(article_dir.join(src)))
 }
 
-/// Load and check every image in `body`. Returns the usable images and one warning per skipped one.
+/// Load every image in `body` and make it sendable. Returns the images to send, and one
+/// message per image that was skipped ("skipped src: why") or changed ("resized src: ...").
 pub fn prepare(body: &str, article_dir: &Path, base: Option<&str>, http: &dyn Http) -> (Vec<Prepared>, Vec<String>) {
     let mut found = find_images(body);
     let mut seen = std::collections::HashSet::new();
     found.retain(|(_, src)| seen.insert(src.clone()));
     let mut warnings = Vec::new();
     if found.len() > MAX_IMAGES {
-        warnings.push(format!("{} images found, only the first {MAX_IMAGES} are sent", found.len()));
+        warnings.push(format!("skipped {} images: {} found, only the first {MAX_IMAGES} are sent", found.len() - MAX_IMAGES, found.len()));
         found.truncate(MAX_IMAGES);
     }
     let mut ready = Vec::new();
@@ -172,9 +228,15 @@ pub fn prepare(body: &str, article_dir: &Path, base: Option<&str>, http: &dyn Ht
             Source::File(path) => std::fs::read(&path).map_err(|e| e.to_string()),
             Source::Url(url) => http.get(&url),
         });
-        match loaded.and_then(|data| check(&data).map(|format| (format, data))) {
-            Ok((format, data)) => ready.push(Prepared { src, alt, format, data }),
-            Err(why) => warnings.push(format!("{src}: {why}")),
+        match loaded.and_then(|data| normalize(&data)) {
+            Ok((format, data, note)) => {
+                if let Some(note) = note {
+                    let verb = if note.starts_with("converted") { "converted" } else { "resized" };
+                    warnings.push(format!("{verb} {src}: {}", note.trim_start_matches(verb).trim_start()));
+                }
+                ready.push(Prepared { src, alt, format, data });
+            }
+            Err(why) => warnings.push(format!("skipped {src}: {why}")),
         }
     }
     (ready, warnings)
@@ -202,6 +264,53 @@ pub mod tests {
         d.extend(w.to_be_bytes());
         d.extend([0x03; 12]);
         d
+    }
+
+    /// A real, decodable image of `w` x `h` in `format`.
+    fn encoded(w: u32, h: u32, format: image::ImageFormat) -> Vec<u8> {
+        let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(w, h, image::Rgb([200, 60, 40])));
+        let mut out = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut out), format).unwrap();
+        out
+    }
+
+    #[test]
+    fn fit_shrinks_raises_or_gives_up() {
+        assert_eq!(fit(800, 600), Some((800, 600)));
+        assert_eq!(fit(4032, 3024), Some((1568, 1176)));
+        assert_eq!(fit(3000, 1000), Some((1568, 523)));
+        assert_eq!(fit(100, 100), Some((280, 280)));
+        assert_eq!(fit(200, 400), Some((280, 560)));
+        assert_eq!(fit(100, 3000), None);
+        assert_eq!(fit(0, 10), None);
+    }
+
+    #[test]
+    fn normalize_keeps_images_that_already_fit() {
+        let png = encoded(800, 600, image::ImageFormat::Png);
+        let (format, data, note) = normalize(&png).unwrap();
+        assert_eq!((format, note), (Format::Png, None));
+        assert_eq!(data, png, "sent byte for byte");
+    }
+
+    #[test]
+    fn normalize_resizes_and_converts() {
+        let (format, data, note) = normalize(&encoded(2000, 1000, image::ImageFormat::Png)).unwrap();
+        assert_eq!(format, Format::Png);
+        assert_eq!(dimensions(&data), Some((Format::Png, 1568, 784)));
+        assert_eq!(note.as_deref(), Some("resized 2000x1000 to 1568x784"));
+
+        let (format, data, _) = normalize(&encoded(3000, 2000, image::ImageFormat::Jpeg)).unwrap();
+        assert_eq!(dimensions(&data), Some((Format::Jpeg, 1568, 1045)), "JPEG stays JPEG");
+        assert_eq!(format, Format::Jpeg);
+
+        let (format, data, note) = normalize(&encoded(100, 120, image::ImageFormat::Gif)).unwrap();
+        assert_eq!(dimensions(&data), Some((Format::Png, 280, 336)));
+        assert_eq!(format, Format::Png);
+        assert_eq!(note.as_deref(), Some("converted GIF 100x120 to PNG 280x336"));
+
+        assert!(normalize(&encoded(60, 2000, image::ImageFormat::Png)).unwrap_err().contains("60x2000"));
+        assert!(normalize(b"not an image").is_err());
     }
 
     #[test]
@@ -273,13 +382,18 @@ pub mod tests {
     fn prepare_keeps_good_images_and_warns_on_the_rest() {
         let d = crate::env::tests::temp_dir("images");
         std::fs::write(d.join("big.png"), png(1000, 700)).unwrap();
-        std::fs::write(d.join("tiny.png"), png(100, 100)).unwrap();
-        let body = "![Big](big.png)\n![Tiny](tiny.png)\n![Gone](gone.png)\n![Web](https://x.test/ok.png)\n![Site](/s.png)";
+        std::fs::write(d.join("broken.png"), png(100, 100)).unwrap();
+        std::fs::write(d.join("huge.png"), encoded(2000, 1000, image::ImageFormat::Png)).unwrap();
+        let body = "![Big](big.png)\n![Broken](broken.png)\n![Gone](gone.png)\n![Web](https://x.test/ok.png)\n![Site](/s.png)\n![Huge](huge.png)";
         let (ok, warnings) = prepare(body, &d, None, &Web);
-        assert_eq!(ok.iter().map(|p| p.src.as_str()).collect::<Vec<_>>(), ["big.png", "https://x.test/ok.png"]);
+        assert_eq!(ok.iter().map(|p| p.src.as_str()).collect::<Vec<_>>(), ["big.png", "https://x.test/ok.png", "huge.png"]);
         assert_eq!(ok[0].alt, "Big");
-        assert_eq!(warnings.len(), 3, "{warnings:?}");
-        assert!(warnings[0].starts_with("tiny.png: "));
+        assert_eq!(dimensions(&ok[2].data), Some((Format::Png, 1568, 784)));
+        assert_eq!(warnings.len(), 4, "{warnings:?}");
+        assert!(warnings[0].starts_with("skipped broken.png: cannot read this PNG"), "{warnings:?}");
+        assert!(warnings[1].starts_with("skipped gone.png: "), "{warnings:?}");
+        assert!(warnings[2].starts_with("skipped /s.png: a site path"), "{warnings:?}");
+        assert_eq!(warnings[3], "resized huge.png: 2000x1000 to 1568x784");
         std::fs::remove_dir_all(d).unwrap();
     }
 

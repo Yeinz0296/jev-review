@@ -112,7 +112,7 @@ fn run(
             let dir = Path::new(f).parent().unwrap_or(Path::new("."));
             let (ok, warnings) = images::prepare(&article.2, dir, args.image_base.as_deref(), http);
             for w in &warnings {
-                eprintln!("jev-review: {f}: skipped image {w}");
+                eprintln!("jev-review: {f}: {w}");
             }
             if ok.is_empty() && warnings.is_empty() {
                 eprintln!("jev-review: {f}: --images found no images");
