@@ -16,8 +16,12 @@ _Avoid_: test, flag
 One **Score** or **Check**, with its mean, minimum and maximum over all runs.
 _Avoid_: result, stat
 
+**Item**:
+One section, other headline or image that Jev answers the same set of questions about. Each **Item** gets its own **Metrics**.
+_Avoid_: part, unit, subject, entry
+
 **Target**:
-The lowest or highest mean that the writer accepts for one **Metric** or for each image, such as ">= 7" or "<= 30".
+The lowest or highest mean that the writer accepts for one **Metric**, or for one question on every **Item** of a kind, such as ">= 7" or "<= 30".
 _Avoid_: threshold, goal, limit
 
 **Miss**:
@@ -29,5 +33,5 @@ A **Target** that falls between the minimum and maximum of the runs, so one more
 _Avoid_: close call, flaky
 
 **Grade**:
-How one article's **Metrics** and images compare with their **Targets**. A grade shows each **Target** as met or missed, marks the **Borderline** ones, and says if the article passed.
+How one article's **Metrics**, and the **Metrics** of its **Items**, compare with their **Targets**. A grade shows each **Target** as met or missed, marks the **Borderline** ones, and says if the article passed.
 _Avoid_: verdict, outcome, judgement, target check

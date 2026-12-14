@@ -63,22 +63,75 @@
       "instructions": "Does `article` read like AI-generated text: stock phrases, \"not X but Y\" contrasts, em dashes everywhere, lists of three, inflated claims or one-line dramatic closers?"
     }
   },
-  "section_levels": [
-    "Most readers who reach this section would stop here or skip past it",
-    "Readers would skim it, looking for something useful",
-    "Readers would read parts of it",
-    "Readers would read it through",
-    "Readers would read it closely; it is a highlight of the article"
-  ],
-  "section_questions": {
-    "keep": "A reader has read `article` up to the section `article.sections.SID`. Would they keep reading through that section?",
-    "wall": "Is `article.sections.SID` a long run of plain paragraphs with no list, image, table or code block to break it up?",
-    "clarity": "How easy is `article.sections.SID` to follow for a curious reader who is not a specialist?",
-    "headline": "Would someone scrolling a list of articles click on the headline `headlines.HID`, for the article `article`?"
-  },
-  "image_questions": {
-    "fits": "The image `article.images.IID.src` is shown in WHERE, right after its Markdown line. Does it help the reader follow that part of the article?",
-    "alt": "In WHERE, does the alt text `article.images.IID.alt` describe what the image `article.images.IID.src` shows?"
+  "items": {
+    "section": {
+      "title": "Sections",
+      "legend": "(would keep reading /10, clarity /10, wall % yes):",
+      "name": "heading",
+      "questions": {
+        "keep": {
+          "type": "score",
+          "label": "Section keeps the reader",
+          "column": "keep",
+          "instructions": "A reader has read `article` up to the section `article.sections.ID`. Would they keep reading through that section?",
+          "criteria": [
+            "Most readers who reach this section would stop here or skip past it",
+            "Readers would skim it, looking for something useful",
+            "Readers would read parts of it",
+            "Readers would read it through",
+            "Readers would read it closely; it is a highlight of the article"
+          ]
+        },
+        "clarity": {
+          "type": "score",
+          "label": "Section is easy to follow",
+          "column": "clarity",
+          "instructions": "How easy is `article.sections.ID` to follow for a curious reader who is not a specialist?",
+          "criteria_from": "clarity"
+        },
+        "wall": {
+          "type": "check",
+          "label": "Section is a wall of text",
+          "column": "wall",
+          "instructions": "Is `article.sections.ID` a long run of plain paragraphs with no list, image, table or code block to break it up?"
+        }
+      }
+    },
+    "headline": {
+      "name": "text",
+      "questions": {
+        "score": {
+          "type": "score",
+          "label": "Headline gets the click",
+          "column": "headline",
+          "instructions": "Would someone scrolling a list of articles click on the headline `headlines.ID`, for the article `article`?",
+          "criteria_from": "headline"
+        }
+      }
+    },
+    "image": {
+      "title": "Images",
+      "legend": "(fits its section % yes, alt text matches % yes):",
+      "name": "src",
+      "hide_when_empty": true,
+      "compare": true,
+      "questions": {
+        "fits": {
+          "type": "check",
+          "label": "Image fits its section",
+          "column": "fits",
+          "instructions": "The image `article.images.ID.src` is shown in WHERE, right after its Markdown line. Does it help the reader follow that part of the article?"
+        },
+        "alt": {
+          "type": "check",
+          "label": "Alt text matches the image",
+          "column": "alt",
+          "json": "altMatches",
+          "only_if": "alt",
+          "instructions": "In WHERE, does the alt text `article.images.ID.alt` describe what the image `article.images.ID.src` shows?"
+        }
+      }
+    }
   },
   "targets": {
     "headline": 7,

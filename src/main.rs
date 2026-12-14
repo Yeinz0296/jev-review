@@ -8,6 +8,7 @@ mod env;
 mod grade;
 mod http;
 mod images;
+mod items;
 mod questions;
 mod report;
 mod review;

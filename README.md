@@ -109,10 +109,10 @@ The tool prints one line for each image it changes or skips. It sends up to 10 i
 
 ### Image targets
 
-Add `imagefit` or `imagealt` to the `targets` in a `--config` file. Every image must then meet the target, or the run exits with 1:
+Add `image.fits` or `image.alt` to the `targets` in a `--config` file. Every image must then meet the target, or the run exits with 1:
 
 ```json
-{"targets": {"imagefit": 60, "imagealt": 70}}
+{"targets": {"image.fits": 60, "image.alt": 70}}
 ```
 
 A miss shows as `MISS` in the Images table and in the `MISSED` list. A borderline image shows `borderline` and appears on the Borderline line.
@@ -204,7 +204,9 @@ Each section also gets 3 answers in the same call:
 2. How clear is it? (score)
 3. Is it a wall of plain paragraphs? (check)
 
-The question text is in `questions.json`.
+Each `--headline` gets one score: would a reader click it?
+
+The question text is in `questions.json`, under `items`.
 
 ## Change the targets
 
@@ -213,6 +215,17 @@ Use `--config FILE.json`. The file can set `targets`, `scores` and `checks`.
 - A target number means "at least".
 - `{"max": n}` means "at most".
 - `null` removes a built-in target.
+- `kind.question` sets a target for every item of that kind. Every item must meet it.
+
+| Item target | Means |
+|---|---|
+| `section.keep` | each section keeps the reader (score) |
+| `section.clarity` | each section is easy to follow (score) |
+| `section.wall` | each section is a wall of text (check, use `{"max": n}`) |
+| `headline.score` | each `--headline` gets the click (score) |
+| `image.fits`, `image.alt` | see "Image targets" above |
+
+A miss names the item, such as `Section is a wall of text, Setup: 80 (target <= 50)`. In `--json` it is `section.wall:Setup`.
 - A score is `[label, instructions, [criteria...]]`.
 - A check is `[label, instructions]`.
 

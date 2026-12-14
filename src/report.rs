@@ -2,6 +2,7 @@
 
 use crate::questions::{get, ReviewError};
 use crate::grade::Grade;
+use crate::items::ItemKind;
 use crate::review::{Aggregate, Kind, Metric, Stat};
 use serde_json::{json, Map, Value};
 use std::io::Write;
@@ -67,19 +68,46 @@ fn cost_lines(result: &Aggregate, price: f64) -> Vec<String> {
     }
 }
 
-/// The Images table, empty when no images were sent. Misses are marked when targets are set.
-fn image_lines(result: &Aggregate, grade: Option<&Grade>, title: &str) -> Vec<String> {
-    if result.images.is_empty() {
-        return Vec::new();
-    }
-    let mark = |key: &str, src: &str| match grade.and_then(|g| g.image(key, src)) {
-        Some(t) => format!("{}{}", if t.met { "" } else { " MISS" }, if t.borderline { " borderline" } else { "" }),
-        None => String::new(),
-    };
-    let mut lines = vec![format!("\n{title} (fits its section % yes, alt text matches % yes):")];
-    for i in &result.images {
-        let alt = i.alt_matches.map_or_else(|| "alt none".to_string(), |a| format!("alt {:>3.0}%{}", a.mean, mark("imagealt", &i.src)));
-        lines.push(format!("  fits {:>3.0}%{}  {alt}  {}", i.fits.mean, mark("imagefit", &i.src), i.src));
+/// One item's row, such as "  keep  6.1  clarity  6.5  wall  72%  Setup".
+/// A score is "label 6.1", a check "label 72%", a question it did not get "label none".
+/// A graded value gets " MISS" and " borderline" marks.
+fn item_row(result: &Aggregate, index: usize, kind: &ItemKind, grade: Option<&Grade>) -> String {
+    let item = &result.items[index];
+    let cells: Vec<String> = kind
+        .questions
+        .iter()
+        .map(|(k, iq)| {
+            let Some(m) = get(&item.metrics, k) else { return format!("{} none", iq.column) };
+            let mark = match grade.and_then(|g| g.item(&format!("{}.{k}", item.kind), index)) {
+                Some(t) => format!("{}{}", if t.met { "" } else { " MISS" }, if t.borderline { " borderline" } else { "" }),
+                None => String::new(),
+            };
+            match m.kind {
+                Kind::Score => format!("{} {:>4.1}{mark}", iq.column, m.stat.mean),
+                Kind::Check => format!("{} {:>3.0}%{mark}", iq.column, m.stat.mean),
+            }
+        })
+        .collect();
+    format!("  {}  {}", cells.join("  "), item.name)
+}
+
+/// A table for each item kind that has items. With `file` (--compare), only the kinds marked for compare.
+fn item_lines(result: &Aggregate, grade: Option<&Grade>, file: Option<&str>) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (name, kind) in &result.kinds {
+        if file.is_some() && !kind.compare {
+            continue;
+        }
+        let rows: Vec<String> =
+            result.items.iter().enumerate().filter(|(_, it)| &it.kind == name).map(|(i, _)| item_row(result, i, kind, grade)).collect();
+        if rows.is_empty() {
+            continue;
+        }
+        if let Some(title) = &kind.title {
+            let title = file.map_or_else(|| title.clone(), |f| format!("{title} in {f}"));
+            lines.push(format!("\n{title} {}", kind.legend));
+        }
+        lines.extend(rows);
     }
     lines
 }
@@ -105,19 +133,7 @@ pub fn format_report(result: &Aggregate, grade: Option<&Grade>, price: f64) -> S
         }
         lines.push(line.trim_end().to_string());
     }
-    if !result.sections.is_empty() {
-        lines.push("\nSections (would keep reading /10, clarity /10, wall % yes):".to_string());
-        for s in &result.sections {
-            lines.push(format!(
-                "  keep {:>4.1}  clarity {:>4.1}  wall {:>3.0}%  {}",
-                s.keep.mean, s.clarity.mean, s.wall.mean, s.heading
-            ));
-        }
-    }
-    for h in &result.headlines {
-        lines.push(format!("  headline {:>5.1}  {}", h.stat.mean, h.text));
-    }
-    lines.extend(image_lines(result, grade, "Images"));
+    lines.extend(item_lines(result, grade, None));
     if let Some(grade) = grade {
         let misses = grade.misses();
         if misses.is_empty() {
@@ -190,7 +206,7 @@ pub fn format_compare(names: &[String], results: &[Aggregate], grades: &[Option<
         out.push("\nValues are the mean over runs, with (min-max). ~ marks a target inside that range.".to_string());
     }
     for ((name, r), g) in names.iter().zip(results).zip(grades) {
-        out.extend(image_lines(r, g.as_ref(), &format!("Images in {name}")));
+        out.extend(item_lines(r, g.as_ref(), Some(name)));
     }
     for (name, r) in names.iter().zip(results) {
         for line in cost_lines(r, price) {
@@ -221,6 +237,27 @@ fn stat_json(s: &Stat, kind: Kind) -> Value {
     json!({"mean": num(kind, s.mean), "min": num(kind, s.min), "max": num(kind, s.max)})
 }
 
+/// One item in --json: its name, its extra fields, then each question's stat (null when not asked).
+/// A kind with one question puts that stat on the item itself.
+fn item_json(item: &crate::items::Item, kind: &ItemKind) -> Value {
+    let mut o = Map::new();
+    o.insert(kind.name.clone(), json!(item.name));
+    for (f, v) in &item.extra {
+        o.insert(f.clone(), json!(v));
+    }
+    if let [(k, _)] = kind.questions.as_slice() {
+        if let Some(Value::Object(s)) = get(&item.metrics, k).map(|m| stat_json(&m.stat, m.kind)) {
+            o.extend(s);
+        }
+    } else {
+        for (k, iq) in &kind.questions {
+            let v = get(&item.metrics, k).map_or(Value::Null, |m| stat_json(&m.stat, m.kind));
+            o.insert(iq.json.clone().unwrap_or_else(|| k.clone()), v);
+        }
+    }
+    Value::Object(o)
+}
+
 pub fn result_json(result: &Aggregate, grade: Option<&Grade>, price: f64, path: Option<&str>) -> Value {
     let mut metrics = Map::new();
     for (k, m) in &result.metrics {
@@ -235,26 +272,6 @@ pub fn result_json(result: &Aggregate, grade: Option<&Grade>, price: f64, path: 
         }
         metrics.insert(k.clone(), Value::Object(o));
     }
-    let sections: Vec<Value> = result
-        .sections
-        .iter()
-        .map(|s| {
-            json!({"heading": s.heading, "keep": stat_json(&s.keep, Kind::Score),
-                   "clarity": stat_json(&s.clarity, Kind::Score), "wall": stat_json(&s.wall, Kind::Check)})
-        })
-        .collect();
-    let headlines: Vec<Value> = result
-        .headlines
-        .iter()
-        .map(|h| {
-            let mut o = Map::new();
-            o.insert("text".into(), json!(h.text));
-            if let Value::Object(s) = stat_json(&h.stat, Kind::Score) {
-                o.extend(s);
-            }
-            Value::Object(o)
-        })
-        .collect();
     let total: i64 = tokens_of(result).iter().sum();
     let mut out = Map::new();
     if let Some(p) = path {
@@ -263,18 +280,13 @@ pub fn result_json(result: &Aggregate, grade: Option<&Grade>, price: f64, path: 
     out.insert("model".into(), json!(result.model));
     out.insert("runs".into(), json!(result.runs));
     out.insert("metrics".into(), Value::Object(metrics));
-    out.insert("sections".into(), Value::Array(sections));
-    out.insert("headlines".into(), Value::Array(headlines));
-    if !result.images.is_empty() {
-        let images: Vec<Value> = result
-            .images
-            .iter()
-            .map(|i| {
-                json!({"src": i.src, "alt": i.alt, "fits": stat_json(&i.fits, Kind::Check),
-                       "altMatches": i.alt_matches.as_ref().map(|a| stat_json(a, Kind::Check))})
-            })
-            .collect();
-        out.insert("images".into(), Value::Array(images));
+    for (name, kind) in &result.kinds {
+        let items: Vec<_> = result.items.iter().filter(|it| &it.kind == name).collect();
+        if items.is_empty() && kind.hide_when_empty {
+            continue;
+        }
+        let list: Vec<Value> = items.iter().map(|it| item_json(it, kind)).collect();
+        out.insert(format!("{name}s"), Value::Array(list));
     }
     out.insert("misses".into(), json!(grade.map(Grade::misses).unwrap_or_default()));
     out.insert("borderline".into(), json!(grade.map(Grade::borderline_names).unwrap_or_default()));
@@ -290,10 +302,19 @@ pub fn result_json(result: &Aggregate, grade: Option<&Grade>, price: f64, path: 
 mod tests {
     use super::*;
     use crate::questions::{Ordered, Questions, Target};
-    use crate::review::{HeadlineStat, ImageStat, SectionStat};
+    use crate::items::Item;
 
     fn st(mean: f64, spread: f64) -> Stat {
         Stat { mean, min: mean - spread, max: mean + spread }
+    }
+
+    /// An item with (question key, kind, mean) metrics, labelled as in questions.json.
+    fn item(kind: &str, name: &str, metrics: &[(&str, Kind, f64)]) -> Item {
+        let mut it = Item::new(kind, "x1", name);
+        let q = Questions::defaults();
+        let label = |k: &str| get(&get(&q.items, kind).unwrap().questions, k).unwrap().label.clone();
+        it.metrics = metrics.iter().map(|(k, kd, v)| (k.to_string(), Metric { label: label(k), kind: *kd, level: None, stat: st(*v, 0.0) })).collect();
+        it
     }
 
     fn make_result(score: f64, runs: usize, spread: f64) -> Aggregate {
@@ -311,9 +332,11 @@ mod tests {
             runs,
             input_tokens: vec![Some(12345); runs],
             metrics,
-            sections: vec![SectionStat { heading: "One".into(), keep: st(6.1, 0.0), clarity: st(6.5, 0.0), wall: st(72.0, 0.0) }],
-            headlines: vec![HeadlineStat { text: "Alt".into(), stat: st(6.0, 0.0) }],
-            images: vec![],
+            items: vec![
+                item("section", "One", &[("keep", Kind::Score, 6.1), ("clarity", Kind::Score, 6.5), ("wall", Kind::Check, 72.0)]),
+                item("headline", "Alt", &[("score", Kind::Score, 6.0)]),
+            ],
+            kinds: q.items.clone(),
         }
     }
 
@@ -341,7 +364,7 @@ mod tests {
         let text = report_of(&make_result(7.5, 3, 0.2), Some(&t));
         assert!(text.contains("7.5/10 (7.3-7.7)"));
         assert!(text.contains("keep  6.1  clarity  6.5  wall  72%  One"));
-        assert!(text.contains("  headline   6.0  Alt"));
+        assert!(text.contains("  headline  6.0  Alt"), "{text}");
         assert!(text.contains("TARGETS MET"));
         assert!(text.contains("3 runs: mean (min-max)"));
         assert!(text.contains("total: input tokens 37,035"));
@@ -426,10 +449,8 @@ mod tests {
 
     fn with_images() -> Aggregate {
         let mut r = make_result(8.0, 1, 0.0);
-        r.images = vec![
-            ImageStat { src: "chart.png".into(), alt: "A chart".into(), fits: st(80.0, 0.0), alt_matches: Some(st(90.0, 0.0)) },
-            ImageStat { src: "https://x.test/b.jpg".into(), alt: String::new(), fits: st(35.0, 0.0), alt_matches: None },
-        ];
+        r.items.push(item("image", "chart.png", &[("fits", Kind::Check, 80.0), ("alt", Kind::Check, 90.0)]).with("alt", "A chart"));
+        r.items.push(item("image", "https://x.test/b.jpg", &[("fits", Kind::Check, 35.0)]).with("alt", ""));
         r
     }
 
@@ -443,6 +464,9 @@ mod tests {
 
         let v = json_of(&with_images(), None, None);
         assert_eq!(v["images"][0]["src"], "chart.png");
+        assert_eq!(v["images"][0]["alt"], "A chart");
+        assert_eq!(v["sections"][0], json!({"heading": "One", "keep": {"mean": 6.1, "min": 6.1, "max": 6.1}, "clarity": {"mean": 6.5, "min": 6.5, "max": 6.5}, "wall": {"mean": 72, "min": 72, "max": 72}}));
+        assert_eq!(v["headlines"][0], json!({"text": "Alt", "mean": 6.0, "min": 6.0, "max": 6.0}));
         assert_eq!(v["images"][0]["fits"]["mean"], 80);
         assert_eq!(v["images"][0]["altMatches"]["mean"], 90);
         assert!(v["images"][1]["altMatches"].is_null());
@@ -452,7 +476,7 @@ mod tests {
 
     #[test]
     fn images_in_compare_and_marked_misses() {
-        let t: Ordered<Target> = vec![("imagefit".into(), Target::Min(50.0))];
+        let t: Ordered<Target> = vec![("image.fits".into(), Target::Min(50.0))];
         let text = report_of(&with_images(), Some(&t));
         assert!(text.contains("  fits  35% MISS  alt none  https://x.test/b.jpg"), "{text}");
         assert!(text.contains("  fits  80%  alt  90%  chart.png"), "{text}");
@@ -465,12 +489,12 @@ mod tests {
     #[test]
     fn image_borderline_in_table_text_and_json() {
         let mut r = with_images();
-        r.images[1].fits = Stat { mean: 48.0, min: 40.0, max: 60.0 };
-        let t: Ordered<Target> = vec![("imagefit".into(), Target::Min(50.0))];
+        r.items[3].metrics[0].1.stat = Stat { mean: 48.0, min: 40.0, max: 60.0 };
+        let t: Ordered<Target> = vec![("image.fits".into(), Target::Min(50.0))];
         let out = report_of(&r, Some(&t));
         assert!(out.contains("  fits  48% MISS borderline  alt none  https://x.test/b.jpg"), "{out}");
         assert!(out.contains("Borderline (target inside the min-max range): Image fits its section, https://x.test/b.jpg"), "{out}");
-        assert_eq!(json_of(&r, Some(&t), None)["borderline"], json!(["imagefit:https://x.test/b.jpg"]));
+        assert_eq!(json_of(&r, Some(&t), None)["borderline"], json!(["image.fits:https://x.test/b.jpg"]));
     }
 
     #[test]

@@ -1,9 +1,10 @@
 //! Building the questions, reading the answers, and aggregating runs.
 
-use crate::article::{split_sections, Section};
+use crate::article::split_sections;
 use crate::images::{base64, Prepared};
+use crate::items::{self, Item, ItemKind};
 use crate::http::{post_jev, Http};
-use crate::questions::{err, get, Ordered, Questions, ReviewError, MODEL};
+use crate::questions::{err, Ordered, Questions, ReviewError, MODEL};
 use serde_json::{json, Map, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -28,47 +29,22 @@ pub struct Metric {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct SectionStat {
-    pub heading: String,
-    pub keep: Stat,
-    pub clarity: Stat,
-    pub wall: Stat,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct HeadlineStat {
-    pub text: String,
-    pub stat: Stat,
-}
-
-/// One image's checks across runs. `alt_matches` is None when the image has no alt text.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ImageStat {
-    pub src: String,
-    pub alt: String,
-    pub fits: Stat,
-    pub alt_matches: Option<Stat>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
 pub struct Aggregate {
     pub model: Option<String>,
     pub runs: usize,
     pub input_tokens: Vec<Option<i64>>,
     pub metrics: Ordered<Metric>,
-    pub sections: Vec<SectionStat>,
-    pub headlines: Vec<HeadlineStat>,
-    pub images: Vec<ImageStat>,
+    /// Sections, other headlines and images, each with its Metrics.
+    pub items: Vec<Item>,
+    /// The item kinds the items belong to, in report order.
+    pub kinds: Ordered<ItemKind>,
 }
 
 pub struct Built {
     pub state: Value,
     pub questions: Map<String, Value>,
-    pub sections: Vec<Section>,
-    pub sids: Vec<String>,
-    pub hids: Vec<String>,
-    /// Image id, src, alt text, in article order of the --images list.
-    pub images: Vec<(String, String, String)>,
+    /// Sections, then other headlines, then the images placed in the text.
+    pub items: Vec<Item>,
     /// Reference string -> {format, data_base64}, for the request's `assets`.
     pub assets: Map<String, Value>,
 }
@@ -97,14 +73,13 @@ pub fn build_questions(
     q: &Questions,
     images: &[Prepared],
 ) -> Built {
-    let defaults = Questions::defaults();
     let (mut intro, mut sections) = split_sections(body);
     let sids: Vec<String> = (1..=sections.len()).map(|i| format!("s{i}")).collect();
     let hids: Vec<String> = (1..=headlines.len()).map(|i| format!("h{i}")).collect();
 
     // Each image goes right after its Markdown line, so Jev sees it where the reader does.
     // Its reference appears only there, so the image is sent once.
-    let mut image_ids = Vec::new();
+    let mut image_items = Vec::new();
     let mut assets = Map::new();
     let mut image_state = Map::new();
     for (n, img) in images.iter().enumerate() {
@@ -121,7 +96,7 @@ pub fn build_questions(
         };
         image_state.insert(iid.clone(), json!({"src": img.src, "alt": img.alt}));
         assets.insert(reference, json!({"type": "image", "format": img.format.wire_name(), "data_base64": base64(&img.data)}));
-        image_ids.push((iid, img.src.clone(), img.alt.clone(), place));
+        image_items.push(Item::new("image", &iid, &img.src).with("alt", &img.alt).at(&place));
     }
     let mut section_state = Map::new();
     for (sid, s) in sids.iter().zip(&sections) {
@@ -154,35 +129,11 @@ pub fn build_questions(
     for (k, c) in &q.checks {
         qs.insert(k.clone(), json!({"type": "noul", "instructions": c.instructions.replace("OPENING", opening)}));
     }
-    let clarity = get(&q.scores, "clarity").or_else(|| get(&defaults.scores, "clarity")).map(|s| s.criteria.clone()).unwrap_or_default();
-    let headline = get(&q.scores, "headline").or_else(|| get(&defaults.scores, "headline")).map(|s| s.criteria.clone()).unwrap_or_default();
-    let sq = &q.section_questions;
-    for sid in &sids {
-        qs.insert(
-            format!("section_{sid}"),
-            json!({"type": "score", "criteria": strings(&q.section_levels), "instructions": sq.keep.replace("SID", sid)}),
-        );
-        qs.insert(format!("sectionwall_{sid}"), json!({"type": "noul", "instructions": sq.wall.replace("SID", sid)}));
-        qs.insert(
-            format!("sectionclarity_{sid}"),
-            json!({"type": "score", "criteria": strings(&clarity), "instructions": sq.clarity.replace("SID", sid)}),
-        );
-    }
-    for hid in &hids {
-        qs.insert(
-            format!("headline_{hid}"),
-            json!({"type": "score", "criteria": strings(&headline), "instructions": sq.headline.replace("HID", hid)}),
-        );
-    }
-    let iq = &q.image_questions;
-    for (iid, _, alt, place) in &image_ids {
-        qs.insert(format!("imagefit_{iid}"), json!({"type": "noul", "instructions": iq.fits.replace("IID", iid).replace("WHERE", place)}));
-        if !alt.is_empty() {
-            qs.insert(format!("imagealt_{iid}"), json!({"type": "noul", "instructions": iq.alt.replace("IID", iid).replace("WHERE", place)}));
-        }
-    }
-    let images = image_ids.into_iter().map(|(iid, src, alt, _)| (iid, src, alt)).collect();
-    Built { state: Value::Object(state), questions: qs, sections, sids, hids, images, assets }
+    let mut items: Vec<Item> = sids.iter().zip(&sections).map(|(sid, s)| Item::new("section", sid, &s.heading)).collect();
+    items.extend(hids.iter().zip(headlines).map(|(hid, h)| Item::new("headline", hid, h)));
+    items.extend(image_items);
+    qs.extend(items::ask(&items, q));
+    Built { state: Value::Object(state), questions: qs, items, assets }
 }
 
 /// round(x, 1): correctly rounded, ties to even on the exact binary value.
@@ -190,15 +141,8 @@ pub fn round1(x: f64) -> f64 {
     format!("{x:.1}").parse().unwrap_or(x)
 }
 
-fn to_ten(raw: f64, n_levels: usize) -> f64 {
+pub fn to_ten(raw: f64, n_levels: usize) -> f64 {
     round1(raw / (n_levels as f64 - 1.0) * 10.0)
-}
-
-pub struct SectionRun {
-    pub heading: String,
-    pub keep: f64,
-    pub clarity: f64,
-    pub wall: f64,
 }
 
 /// One response: scores out of 10, checks as whole percents.
@@ -207,57 +151,30 @@ pub struct Run {
     pub input_tokens: Option<i64>,
     pub scores: Vec<f64>,
     pub checks: Vec<f64>,
-    pub sections: Vec<SectionRun>,
-    pub headlines: Vec<(String, f64)>,
-    /// Per image: fits % yes, alt-matches % yes (None without alt text).
-    pub images: Vec<(f64, Option<f64>)>,
+    /// For each item of the Built: (question key, value).
+    pub items: Vec<Ordered<f64>>,
 }
 
-pub fn parse_run(res: &Value, b: &Built, headlines: &[String], q: &Questions) -> Result<Run, ReviewError> {
+/// The number in answer `k`, field `field` ("score" or "noul").
+pub fn answer(answers: &Value, k: &str, field: &str) -> Result<f64, ReviewError> {
+    let v = &answers[k][field];
+    v.as_f64()
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+        .ok_or_else(|| ReviewError(format!("Jev response is missing {field} for \"{k}\"")))
+}
+
+pub fn parse_run(res: &Value, b: &Built, q: &Questions) -> Result<Run, ReviewError> {
     let answers = match res.get("answers") {
         Some(a) => a,
         None => return err("Jev response has no answers"),
     };
-    let get_num = |k: &str, field: &str| -> Result<f64, ReviewError> {
-        let v = &answers[k][field];
-        v.as_f64()
-            .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
-            .ok_or_else(|| ReviewError(format!("Jev response is missing {field} for \"{k}\"")))
-    };
-    let n_crit = |k: &str| b.questions[k]["criteria"].as_array().map_or(0, Vec::len);
-
     let mut scores = Vec::new();
     for (k, s) in &q.scores {
-        scores.push(to_ten(get_num(k, "score")?, s.criteria.len()));
+        scores.push(to_ten(answer(answers, k, "score")?, s.criteria.len()));
     }
     let mut checks = Vec::new();
     for (k, _) in &q.checks {
-        checks.push((get_num(k, "noul")? * 100.0).round_ties_even());
-    }
-    let mut sections = Vec::new();
-    for (s, sid) in b.sections.iter().zip(&b.sids) {
-        let ck = format!("sectionclarity_{sid}");
-        sections.push(SectionRun {
-            heading: s.heading.clone(),
-            keep: to_ten(get_num(&format!("section_{sid}"), "score")?, q.section_levels.len()),
-            clarity: to_ten(get_num(&ck, "score")?, n_crit(&ck)),
-            wall: (get_num(&format!("sectionwall_{sid}"), "noul")? * 100.0).round_ties_even(),
-        });
-    }
-    let mut hl = Vec::new();
-    for (h, hid) in headlines.iter().zip(&b.hids) {
-        let k = format!("headline_{hid}");
-        hl.push((h.clone(), to_ten(get_num(&k, "score")?, n_crit(&k))));
-    }
-    let mut imgs = Vec::new();
-    for (iid, _, alt) in &b.images {
-        let fits = (get_num(&format!("imagefit_{iid}"), "noul")? * 100.0).round_ties_even();
-        let alt_matches = if alt.is_empty() {
-            None
-        } else {
-            Some((get_num(&format!("imagealt_{iid}"), "noul")? * 100.0).round_ties_even())
-        };
-        imgs.push((fits, alt_matches));
+        checks.push((answer(answers, k, "noul")? * 100.0).round_ties_even());
     }
     Ok(Run {
         model: res.get("model").and_then(Value::as_str).map(String::from),
@@ -267,9 +184,7 @@ pub fn parse_run(res: &Value, b: &Built, headlines: &[String], q: &Questions) ->
             .and_then(|t| t.as_i64().or_else(|| t.as_f64().map(|f| f as i64))),
         scores,
         checks,
-        sections,
-        headlines: hl,
-        images: imgs,
+        items: items::read(res, &b.items, q)?,
     })
 }
 
@@ -282,7 +197,7 @@ pub fn stat(values: &[f64], pct: bool) -> Stat {
     }
 }
 
-pub fn aggregate(runs: &[Run], q: &Questions) -> Aggregate {
+pub fn aggregate(runs: &[Run], b: &Built, q: &Questions) -> Aggregate {
     let mut metrics: Ordered<Metric> = Vec::new();
     for (i, (k, s)) in q.scores.iter().enumerate() {
         let st = stat(&runs.iter().map(|r| r.scores[i]).collect::<Vec<_>>(), false);
@@ -294,49 +209,15 @@ pub fn aggregate(runs: &[Run], q: &Questions) -> Aggregate {
         let st = stat(&runs.iter().map(|r| r.checks[i]).collect::<Vec<_>>(), true);
         metrics.push((k.clone(), Metric { label: c.label.clone(), kind: Kind::Check, level: None, stat: st }));
     }
-    let sections = runs[0]
-        .sections
-        .iter()
-        .enumerate()
-        .map(|(i, s)| SectionStat {
-            heading: s.heading.clone(),
-            keep: stat(&runs.iter().map(|r| r.sections[i].keep).collect::<Vec<_>>(), false),
-            clarity: stat(&runs.iter().map(|r| r.sections[i].clarity).collect::<Vec<_>>(), false),
-            wall: stat(&runs.iter().map(|r| r.sections[i].wall).collect::<Vec<_>>(), true),
-        })
-        .collect();
-    let headlines = runs[0]
-        .headlines
-        .iter()
-        .enumerate()
-        .map(|(i, (text, _))| HeadlineStat {
-            text: text.clone(),
-            stat: stat(&runs.iter().map(|r| r.headlines[i].1).collect::<Vec<_>>(), false),
-        })
-        .collect();
+    let per_run: Vec<Vec<Ordered<f64>>> = runs.iter().map(|r| r.items.clone()).collect();
     Aggregate {
         model: runs[0].model.clone(),
         runs: runs.len(),
         input_tokens: runs.iter().map(|r| r.input_tokens).collect(),
         metrics,
-        sections,
-        headlines,
-        images: Vec::new(),
+        items: items::aggregate(&b.items, &per_run, q),
+        kinds: q.items.clone(),
     }
-}
-
-/// Per-image stats across runs, matched to the images that were sent.
-fn image_stats(runs: &[Run], b: &Built) -> Vec<ImageStat> {
-    b.images
-        .iter()
-        .enumerate()
-        .map(|(i, (_, src, alt))| ImageStat {
-            src: src.clone(),
-            alt: alt.clone(),
-            fits: stat(&runs.iter().map(|r| r.images[i].0).collect::<Vec<_>>(), true),
-            alt_matches: runs[0].images[i].1.map(|_| stat(&runs.iter().filter_map(|r| r.images[i].1).collect::<Vec<_>>(), true)),
-        })
-        .collect()
 }
 
 pub fn review(
@@ -362,16 +243,15 @@ pub fn review(
             eprintln!("jev-review: run {}/{}", i + 1, runs);
         }
         let res = post_jev(http, api_key, &payload, &headers)?;
-        parsed.push(parse_run(&res, &built, headlines, q)?);
+        parsed.push(parse_run(&res, &built, q)?);
     }
-    let mut agg = aggregate(&parsed, q);
-    agg.images = image_stats(&parsed, &built);
-    Ok(agg)
+    Ok(aggregate(&parsed, &built, q))
 }
 
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::questions::get;
 
     /// A Jev-shaped response for whatever questions were sent.
     pub fn fake_response(questions: &Map<String, Value>, score: f64, noul: f64, tokens: i64) -> Value {
@@ -397,14 +277,14 @@ pub mod tests {
         let (b, q) = built("Intro\n\n## One\n\ntext", &[]);
         let runs: Vec<Run> = [(2.0, 0.2), (3.0, 0.4), (4.0, 0.6)]
             .iter()
-            .map(|(s, n)| parse_run(&fake_response(&b.questions, *s, *n, 1000), &b, &[], &q).unwrap())
+            .map(|(s, n)| parse_run(&fake_response(&b.questions, *s, *n, 1000), &b, &q).unwrap())
             .collect();
-        let agg = aggregate(&runs, &q);
+        let agg = aggregate(&runs, &b, &q);
         let h = &get(&agg.metrics, "headline").unwrap().stat;
         assert_eq!((h.min, h.mean, h.max), (5.0, 7.5, 10.0));
         let w = &get(&agg.metrics, "wall").unwrap().stat;
         assert_eq!((w.min, w.mean, w.max), (20.0, 40.0, 60.0));
-        assert_eq!(agg.sections[0].keep.mean, 7.5);
+        assert_eq!(get(&agg.items[0].metrics, "keep").unwrap().stat.mean, 7.5);
         assert_eq!(agg.runs, 3);
         assert_eq!(get(&agg.metrics, "headline").unwrap().level.as_deref(), Some("Specific and intriguing; a curious reader in the topic would click"));
     }
@@ -412,14 +292,14 @@ pub mod tests {
     #[test]
     fn section_and_headline_questions_added() {
         let (b, _) = built("## A\ntext\n## B\ntext", &["Alt".to_string()]);
-        assert_eq!(b.questions["sectionwall_s2"]["type"], "noul");
+        assert_eq!(b.questions["section_wall_s2"]["type"], "noul");
         assert_eq!(
-            b.questions["sectionwall_s1"]["instructions"],
+            b.questions["section_wall_s1"]["instructions"],
             "Is `article.sections.s1` a long run of plain paragraphs with no list, image, table or code block to break it up?"
         );
-        assert_eq!(b.questions["sectionclarity_s1"]["criteria"], b.questions["clarity"]["criteria"]);
+        assert_eq!(b.questions["section_clarity_s1"]["criteria"], b.questions["clarity"]["criteria"]);
         assert_eq!(
-            b.questions["headline_h1"]["instructions"],
+            b.questions["headline_score_h1"]["instructions"],
             "Would someone scrolling a list of articles click on the headline `headlines.h1`, for the article `article`?"
         );
         assert_eq!(b.state["headlines"]["h1"], "Alt");
@@ -435,7 +315,7 @@ pub mod tests {
         let keys: Vec<&str> = b.questions.keys().map(String::as_str).collect();
         assert_eq!(
             keys,
-            ["headline", "opening", "clarity", "finish", "promise", "wall", "ending", "ai", "section_s1", "sectionwall_s1", "sectionclarity_s1", "headline_h1"]
+            ["headline", "opening", "clarity", "finish", "promise", "wall", "ending", "ai", "section_keep_s1", "section_clarity_s1", "section_wall_s1", "headline_score_h1"]
         );
     }
 
@@ -487,10 +367,10 @@ pub mod tests {
         assert!(b.assets[reference]["data_base64"].as_str().unwrap().starts_with("iVBORw0KGgo"));
         assert!(b.state["article"]["intro"].as_str().unwrap().starts_with("Intro ![](top.png) jevimg-"));
         assert_eq!(b.state["article"]["images"]["i1"], json!({"src": "chart.png", "alt": "A chart"}));
-        assert!(b.questions["imagefit_i1"]["instructions"].as_str().unwrap().contains("`article.sections.s1`"));
-        assert!(b.questions["imagefit_i2"]["instructions"].as_str().unwrap().contains("`article.intro`"));
-        assert!(b.questions["imagealt_i1"]["instructions"].as_str().unwrap().contains("`article.sections.s1`"));
-        assert!(b.questions.get("imagealt_i2").is_none(), "no alt text, no alt question");
+        assert!(b.questions["image_fits_i1"]["instructions"].as_str().unwrap().contains("`article.sections.s1`"));
+        assert!(b.questions["image_fits_i2"]["instructions"].as_str().unwrap().contains("`article.intro`"));
+        assert!(b.questions["image_alt_i1"]["instructions"].as_str().unwrap().contains("`article.sections.s1`"));
+        assert!(b.questions.get("image_alt_i2").is_none(), "no alt text, no alt question");
         // each reference appears exactly once in the whole request, so each image is sent once
         let all = serde_json::to_string(&json!({"s": b.state, "q": b.questions})).unwrap();
         for r in b.assets.keys() {
@@ -519,13 +399,14 @@ pub mod tests {
         let q = Questions::defaults();
         let agg = review(&fake, "key", &article, &[], 2, &q, &[photo("chart.png", "A chart")]).unwrap();
         assert_eq!(fake.headers.borrow()[0], vec![("TypeSafe-Danger-Zone-Images".to_string(), "true".to_string())]);
-        assert_eq!(agg.images.len(), 1);
-        assert_eq!(agg.images[0].src, "chart.png");
-        assert_eq!(agg.images[0].fits.mean, 80.0);
-        assert_eq!(agg.images[0].alt_matches.unwrap().mean, 80.0);
+        let images: Vec<_> = agg.items.iter().filter(|it| it.kind == "image").collect();
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].name, "chart.png");
+        assert_eq!(get(&images[0].metrics, "fits").unwrap().stat.mean, 80.0);
+        assert_eq!(get(&images[0].metrics, "alt").unwrap().stat.mean, 80.0);
 
         let plain = review(&fake, "key", &article, &[], 1, &q, &[]).unwrap();
-        assert!(plain.images.is_empty());
+        assert!(plain.items.iter().all(|it| it.kind != "image"));
         assert!(fake.headers.borrow()[2].is_empty(), "no images, no header");
     }
 
@@ -544,7 +425,7 @@ pub mod tests {
         let (b, q) = built("x", &[]);
         let mut res = fake_response(&b.questions, 3.0, 0.2, 10);
         res["answers"].as_object_mut().unwrap().remove("headline");
-        assert!(parse_run(&res, &b, &[], &q).is_err());
-        assert_eq!(parse_run(&json!({}), &b, &[], &q).err().unwrap().0, "Jev response has no answers");
+        assert!(parse_run(&res, &b, &q).is_err());
+        assert_eq!(parse_run(&json!({}), &b, &q).err().unwrap().0, "Jev response has no answers");
     }
 }

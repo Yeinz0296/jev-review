@@ -76,28 +76,11 @@ fn upsert<T>(list: &mut Ordered<T>, key: &str, value: T) {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct SectionQuestions {
-    pub keep: String,
-    pub wall: String,
-    pub clarity: String,
-    pub headline: String,
-}
-
-/// Wording for --images. IID is the image id; WHERE is the path of the part it appears in.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ImageQuestions {
-    pub fits: String,
-    pub alt: String,
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct Questions {
     pub scores: Ordered<Score>,
     pub checks: Ordered<Check>,
     pub targets: Ordered<Target>,
-    pub section_levels: Vec<String>,
-    pub section_questions: SectionQuestions,
-    pub image_questions: ImageQuestions,
+    pub items: Ordered<crate::items::ItemKind>,
 }
 
 fn str_of(v: &Value, what: &str) -> String {
@@ -157,20 +140,11 @@ impl Questions {
             .iter()
             .map(|(k, v)| (k.clone(), target_of(v).unwrap_or_else(|| panic!("questions.json: target {k}"))))
             .collect();
-        let sq = &root["section_questions"];
-        let iq = &root["image_questions"];
         Questions {
             scores,
             checks,
             targets,
-            section_levels: str_list(&root["section_levels"], "section_levels"),
-            section_questions: SectionQuestions {
-                keep: str_of(&sq["keep"], "keep"),
-                wall: str_of(&sq["wall"], "wall"),
-                clarity: str_of(&sq["clarity"], "clarity"),
-                headline: str_of(&sq["headline"], "headline"),
-            },
-            image_questions: ImageQuestions { fits: str_of(&iq["fits"], "fits"), alt: str_of(&iq["alt"], "alt") },
+            items: crate::items::parse_kinds(&root["items"]),
         }
     }
 
@@ -198,9 +172,9 @@ impl Questions {
             }
         }
         for (k, _) in &q.targets {
-            let image_target = crate::grade::IMAGE_TARGETS.iter().any(|(key, _)| key == k);
-            if !image_target && get(&q.scores, k).is_none() && get(&q.checks, k).is_none() {
-                return err(format!("config: target \"{k}\" matches no score or check"));
+            let item_target = k.split_once('.').is_some_and(|(kind, key)| get(&q.items, kind).is_some_and(|ik| get(&ik.questions, key).is_some()));
+            if !item_target && get(&q.scores, k).is_none() && get(&q.checks, k).is_none() {
+                return err(format!("config: target \"{k}\" matches no score, check or item question"));
             }
         }
         Ok(q)
@@ -268,7 +242,7 @@ mod tests {
         let keys: Vec<&str> = q.scores.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(keys, ["headline", "opening", "clarity", "finish"]);
         assert_eq!(q.checks.len(), 4);
-        assert_eq!(q.section_levels.len(), 5);
+        assert_eq!(q.items.len(), 3);
         assert_eq!(get(&q.targets, "wall"), Some(&Target::Max(30.0)));
         assert_eq!(get(&q.targets, "headline"), Some(&Target::Min(7.0)));
     }
@@ -302,11 +276,11 @@ mod tests {
     }
 
     #[test]
-    fn image_targets_are_allowed_in_config() {
-        let q = Questions::defaults().with_config(&serde_json::json!({"targets": {"imagefit": 60, "imagealt": {"max": 90}}})).unwrap();
-        assert_eq!(get(&q.targets, "imagefit"), Some(&Target::Min(60.0)));
-        assert_eq!(get(&q.targets, "imagealt"), Some(&Target::Max(90.0)));
-        assert!(get(&Questions::defaults().targets, "imagefit").is_none(), "off by default");
+    fn item_targets_are_allowed_in_config() {
+        let q = Questions::defaults().with_config(&serde_json::json!({"targets": {"image.fits": 60, "section.wall": {"max": 90}}})).unwrap();
+        assert_eq!(get(&q.targets, "image.fits"), Some(&Target::Min(60.0)));
+        assert_eq!(get(&q.targets, "section.wall"), Some(&Target::Max(90.0)));
+        assert!(get(&Questions::defaults().targets, "image.fits").is_none(), "off by default");
     }
 
     #[test]
