@@ -3,22 +3,26 @@ title: "I built a command-line editor that scores my drafts for a tenth of a cen
 subtitle: "jev-review is a Rust tool that grades Markdown articles with TypeSafe's Jev model in one API call, flags weak sections and AI phrasing, and logs every revision."
 ---
 
-By the time I finish a technical post, I am too close to the draft to tell whether the opening pulls a reader in or whether section three turns into a slog. Asking a chat AI to review the file usually brings back polite paragraphs of generic advice and a different verdict every time. I built `jev-review`, an open-source Rust command-line tool, for a fast, repeatable markup instead: scores out of 10, yes/no checks, and a table for every section, all in one call to TypeSafe's Jev model for less than a tenth of a cent. In this post I cover why I built it, how to install it, what the main flags do, and how to read the output without chasing noise.
+By the time I finish a technical post, I am too close to the draft to tell whether the opening pulls a reader in or whether section three turns into a slog. Asking a chat AI to review the file usually brings back polite paragraphs of generic advice and a different verdict every time. So I built `jev-review`, an open-source Rust command-line tool. It gives the same kind of markup every time: scores out of 10, yes/no checks, and a table for every section, from one call to TypeSafe's Jev model for less than a tenth of a cent.
+
+By the end of this post you will be able to install it, score your own draft, and tell which numbers to act on and which to ignore.
 
 ## Why I built jev-review
 
 `jev-review` started as the "Score copy" panel in my site's admin page. While drafting [I hired an intern for my AI agents](https://lakarteduh.com/article/jev-cutting-coding-agent-tokens/), I rebuilt that check as a single Python script (`jev_review.py`) to run straight from the terminal. Scoring the drafts of that post used 99,248 input tokens (about $0.004 in total), and having the check beside my editor proved useful enough that I ported it to Rust and released it under the MIT licence.
 
-The scoring comes from Jev, a hosted System One model from TypeSafe. Jev refuses to write replies or explanations. You send it structured input (TypeSafe calls it the state) and typed questions, and it returns calibrated numbers:
+The scoring comes from Jev, a hosted model from TypeSafe. Jev does not write text. You send it your article and a list of questions, and it sends back numbers. `jev-review` asks two kinds of question:
 
-- Score questions rate the input on ordered levels (Jev scores 0 to 4 here, and `jev-review` scales them to 0 to 10).
-- Noul questions (short for Bernoulli, a yes/no trial in statistics) return a yes/no probability, printed as a percentage.
+- A score question picks a level from 0 to 4. `jev-review` shows it out of 10.
+- A yes/no question returns the probability of "yes". `jev-review` shows it as a percentage.
 
-Instead of sending separate web requests for the title, intro, and each heading, `jev-review` splits your Markdown file at its headings (up to 12 sections) and packs every question into one call. In TypeSafe's own test, batching 13 questions over one long document was 12.2x cheaper and 11.8x faster than making 13 separate calls, with identical answers.
+`jev-review` splits your Markdown file at its headings, up to 12 sections. Then it sends every question about the title, the intro and each section in one request. In TypeSafe's own test, batching 13 questions over one long document was 12.2x cheaper and 11.8x faster than making 13 separate calls, with identical answers.
 
 ## Installing jev-review and setting up your key
 
-Install Rust once from [rustup.rs](https://rustup.rs). Most of the setup time goes to installing Rust and compiling; after that, `jev-review` starts right away.
+The quickest way in is a prebuilt binary. Download the file for your system from the [Releases page](https://github.com/Yeinz0296/jev-review/releases/latest), unpack it, and put `jev-review` on your `PATH`. There are builds for Linux, macOS and Windows.
+
+If you already have Rust, install from source instead:
 
 ```sh
 cargo install --git https://github.com/Yeinz0296/jev-review
@@ -61,7 +65,7 @@ What each flag does:
 
 ## Custom rules and scripts: --config and --json
 
-Because `questions.json` is embedded in the binary, `--config FILE.json` lets you adjust targets or add questions without rebuilding. The repo includes `examples/config.json`, which tightens the defaults and adds a jargon check:
+The default questions and targets are built into the binary. To change them, write a small JSON file and pass it with `--config FILE.json`. You only list what you want to change. The repo's `examples/config.json` raises most targets and adds one new check for jargon:
 
 ```json
 {
@@ -85,7 +89,12 @@ Because `questions.json` is embedded in the binary, `--config FILE.json` lets yo
 }
 ```
 
-A plain number means "at least", `{"max": n}` means "at most", and `null` drops a built-in target. Override or add scores as `[label, instructions, [criteria...]]` and checks as `[label, instructions]`.
+How to read that file:
+
+- `"headline": 8` means the headline must score at least 8.
+- `{"max": 20}` means the value must be 20% or lower.
+- `null` in place of a number removes that target.
+- A new check is a label plus the question Jev should answer.
 
 For scripts or publishing checks, `--json` prints structured JSON (`model`, `runs`, `metrics`, `sections`, `headlines`, `misses`, `borderline`, and `cost`) instead of text. Use `--no-targets` to print raw scores and always exit 0, or branch on the exit codes:
 
@@ -118,6 +127,11 @@ At the bottom sits the cost line: input tokens per run (and total for multiple r
 
 ## Try it on your next draft
 
-`jev-review` checks structure and readability; verifying facts and testing code still stay on you. Within that scope, it gives you a cheap, repeatable check on what readers notice first: the headline, the opening, walls of text, AI phrasing, and sections that drag.
+`jev-review` checks structure and readability. It does not check your facts or test your code. That part is still on you.
 
-If you write technical posts in Markdown, install it with `cargo install --git https://github.com/Yeinz0296/jev-review`, add a key from [typesafe.ai](https://typesafe.ai), and run `jev-review draft.md --runs 3 --log scorefile.md` before you publish. Check the section table first, fix the one or two spots that sag, and ignore borderline numbers when you wrote a line that way on purpose.
+If you write technical posts in Markdown, try it on your next draft:
+
+1. Download a binary from the [Releases page](https://github.com/Yeinz0296/jev-review/releases/latest).
+2. Add a key from [typesafe.ai](https://typesafe.ai) to `.env`.
+3. Run `jev-review draft.md --runs 3 --log scorefile.md`.
+4. Open the section table and fix the one or two sections that score lowest.
