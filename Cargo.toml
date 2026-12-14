@@ -1,6 +1,6 @@
 [package]
 name = "jev-review"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Score a Markdown article with Jev (TypeSafe System One) in one API call"
 license = "MIT"
