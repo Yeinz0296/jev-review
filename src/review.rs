@@ -1,7 +1,7 @@
 //! Building the questions, reading the answers, and aggregating runs.
 
 use crate::article::{split_sections, Section};
-use crate::images::{base64, find_images, Prepared};
+use crate::images::{base64, Prepared};
 use crate::http::{post_jev, Http};
 use crate::questions::{err, get, Ordered, Questions, ReviewError, Target, MODEL};
 use serde_json::{json, Map, Value};
@@ -77,6 +77,22 @@ fn strings(v: &[String]) -> Value {
     Value::Array(v.iter().map(|s| Value::String(s.clone())).collect())
 }
 
+/// `text` with ` reference` after the first `![...](src)` image, or None if `src` is not there.
+fn inline_image(text: &str, src: &str, reference: &str) -> Option<String> {
+    let needle = format!("]({src}");
+    let mut from = 0;
+    while let Some(pos) = text[from..].find(&needle) {
+        let after = from + pos + needle.len();
+        let next = text[after..].chars().next();
+        if matches!(next, Some(')') | Some(' ') | Some('\t')) {
+            let close = after + text[after..].find(')')? + 1;
+            return Some(format!("{} {reference}{}", &text[..close], &text[close..]));
+        }
+        from = after;
+    }
+    None
+}
+
 /// A reference string that cannot occur in the article by accident.
 fn image_reference(i: usize) -> String {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
@@ -92,10 +108,31 @@ pub fn build_questions(
     images: &[Prepared],
 ) -> Built {
     let defaults = Questions::defaults();
-    let (intro, sections) = split_sections(body);
+    let (mut intro, mut sections) = split_sections(body);
     let sids: Vec<String> = (1..=sections.len()).map(|i| format!("s{i}")).collect();
     let hids: Vec<String> = (1..=headlines.len()).map(|i| format!("h{i}")).collect();
 
+    // Each image goes right after its Markdown line, so Jev sees it where the reader does.
+    // Its reference appears only there, so the image is sent once.
+    let mut image_ids = Vec::new();
+    let mut assets = Map::new();
+    let mut image_state = Map::new();
+    for (n, img) in images.iter().enumerate() {
+        let iid = format!("i{}", n + 1);
+        let reference = image_reference(n + 1);
+        let place = if let Some(t) = inline_image(&intro, &img.src, &reference) {
+            intro = t;
+            "`article.intro`".to_string()
+        } else if let Some((sid, s)) = sids.iter().zip(sections.iter_mut()).find(|(_, s)| inline_image(&s.text, &img.src, &reference).is_some()) {
+            s.text = inline_image(&s.text, &img.src, &reference).unwrap_or_default();
+            format!("`article.sections.{sid}`")
+        } else {
+            continue; // not in the text Jev sees (e.g. past the last section); an unreferenced asset is a 400
+        };
+        image_state.insert(iid.clone(), json!({"src": img.src, "alt": img.alt}));
+        assets.insert(reference, json!({"type": "image", "format": img.format.wire_name(), "data_base64": base64(&img.data)}));
+        image_ids.push((iid, img.src.clone(), img.alt.clone(), place));
+    }
     let mut section_state = Map::new();
     for (sid, s) in sids.iter().zip(&sections) {
         section_state.insert(sid.clone(), json!({"heading": s.heading, "text": s.text}));
@@ -105,31 +142,15 @@ pub fn build_questions(
         "article".into(),
         json!({"title": title, "subtitle": deck, "intro": intro, "sections": section_state}),
     );
+    if !image_state.is_empty() {
+        state["article"]["images"] = Value::Object(image_state);
+    }
     if !headlines.is_empty() {
         let mut hs = Map::new();
         for (hid, h) in hids.iter().zip(headlines) {
             hs.insert(hid.clone(), Value::String(h.clone()));
         }
         state.insert("headlines".into(), Value::Object(hs));
-    }
-    let mut image_ids = Vec::new();
-    let mut assets = Map::new();
-    if !images.is_empty() {
-        let mut image_state = Map::new();
-        for (n, img) in images.iter().enumerate() {
-            let iid = format!("i{}", n + 1);
-            let reference = image_reference(n + 1);
-            let in_text = |text: &str| find_images(text).iter().any(|(_, src)| src == &img.src);
-            let place = sids
-                .iter()
-                .zip(&sections)
-                .find(|(_, s)| in_text(&s.text))
-                .map_or_else(|| "`article.intro`".to_string(), |(sid, _)| format!("`article.sections.{sid}`"));
-            image_state.insert(iid.clone(), json!({"image": reference, "alt": img.alt}));
-            assets.insert(reference, json!({"type": "image", "format": img.format.wire_name(), "data_base64": base64(&img.data)}));
-            image_ids.push((iid, img.src.clone(), img.alt.clone(), place));
-        }
-        state["article"]["images"] = Value::Object(image_state);
     }
     let opening = if !intro.is_empty() || sections.is_empty() { "`article.intro`" } else { "`article.sections.s1.text`" };
 
@@ -167,7 +188,7 @@ pub fn build_questions(
     for (iid, _, alt, place) in &image_ids {
         qs.insert(format!("imagefit_{iid}"), json!({"type": "noul", "instructions": iq.fits.replace("IID", iid).replace("WHERE", place)}));
         if !alt.is_empty() {
-            qs.insert(format!("imagealt_{iid}"), json!({"type": "noul", "instructions": iq.alt.replace("IID", iid)}));
+            qs.insert(format!("imagealt_{iid}"), json!({"type": "noul", "instructions": iq.alt.replace("IID", iid).replace("WHERE", place)}));
         }
     }
     let images = image_ids.into_iter().map(|(iid, src, alt, _)| (iid, src, alt)).collect();
@@ -551,22 +572,27 @@ pub mod tests {
     }
 
     #[test]
-    fn images_go_in_state_assets_and_questions() {
+    fn images_go_inline_in_the_text_once() {
         let q = Questions::defaults();
-        let body = "Intro ![](top.png)\n\n## One\n\nText ![A chart](chart.png)";
+        let body = "Intro ![](top.png)\n\n## One\n\nText ![A chart](chart.png \"t\") after";
         let b = build_questions("T", "S", body, &[], &q, &[photo("chart.png", "A chart"), photo("top.png", "")]);
-        let i1 = &b.state["article"]["images"]["i1"];
-        let reference = i1["image"].as_str().unwrap();
-        assert_eq!(i1["alt"], "A chart");
+        assert_eq!(b.assets.len(), 2);
+        let text = b.state["article"]["sections"]["s1"]["text"].as_str().unwrap();
+        let reference = b.assets.keys().find(|r| text.contains(r.as_str())).expect("chart inline in s1");
+        assert!(text.contains(&format!("![A chart](chart.png \"t\") {reference} after")), "{text}");
         assert_eq!(b.assets[reference]["format"], "png");
         assert!(b.assets[reference]["data_base64"].as_str().unwrap().starts_with("iVBORw0KGgo"));
+        assert!(b.state["article"]["intro"].as_str().unwrap().starts_with("Intro ![](top.png) jevimg-"));
+        assert_eq!(b.state["article"]["images"]["i1"], json!({"src": "chart.png", "alt": "A chart"}));
         assert!(b.questions["imagefit_i1"]["instructions"].as_str().unwrap().contains("`article.sections.s1`"));
         assert!(b.questions["imagefit_i2"]["instructions"].as_str().unwrap().contains("`article.intro`"));
-        assert_eq!(b.questions["imagealt_i1"]["type"], "noul");
+        assert!(b.questions["imagealt_i1"]["instructions"].as_str().unwrap().contains("`article.sections.s1`"));
         assert!(b.questions.get("imagealt_i2").is_none(), "no alt text, no alt question");
-        assert_eq!(b.assets.len(), 2);
-        // the reference is only in the state, so each image is sent once
-        assert!(!serde_json::to_string(&b.questions).unwrap().contains(reference));
+        // each reference appears exactly once in the whole request, so each image is sent once
+        let all = serde_json::to_string(&json!({"s": b.state, "q": b.questions})).unwrap();
+        for r in b.assets.keys() {
+            assert_eq!(all.matches(r.as_str()).count(), 1, "{r}");
+        }
     }
 
     #[test]

@@ -103,6 +103,8 @@ Limits:
 - The tool sends up to 10 images. It skips an image outside the limits and prints a warning.
 - The Images table does not appear with `--compare`.
 
+Images can also move the article-level scores. In a test, two screenshots full of terminal text raised "Long stretch with no heading, image or code" from 38% to 79%. Jev reads a text-heavy screenshot as more text. A simple chart in the same places kept it near 40%.
+
 TypeSafe marks image support as experimental. The questions and the scores can change when Jev changes.
 
 ## How it finds the title

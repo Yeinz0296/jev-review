@@ -61,6 +61,7 @@ What each flag does:
 - `--runs N` calls Jev N times and prints the mean plus the min-max spread. Jev's numbers shift by a few tenths between identical calls, so one run near a cutoff can land on either side by luck.
 - `--compare FILE...` scores several drafts and prints one side-by-side table with a column per file, useful when comparing an edited draft against the original.
 - `--headline TEXT` tests alternative titles against the same draft in the same call. Pass it up to five times; any extras are ignored.
+- `--images` also sends the PNG and JPEG images in the article, and asks whether each one fits its section and whether its alt text describes it. TypeSafe marks image support as experimental.
 - `--log FILE` appends the text report to a Markdown file inside a fenced block under a `##` heading set by `--label` (defaulting to the filename). Earlier runs stay untouched, and it works with `--compare` too.
 
 ## Custom rules and scripts: --config and --json
@@ -104,6 +105,10 @@ For scripts or publishing checks, `--json` prints structured JSON (`model`, `run
 
 ## How to read the output
 
+This is the report for the draft of this post, three runs:
+
+![Terminal output of jev-review on this article: eight metrics with their scores, two marked MISS in red, then a table with one row per section](images/report.png)
+
 The report opens with four scores out of 10 and four yes/no checks, judged on the mean across runs against the default targets:
 
 | Metric | Target |
@@ -120,6 +125,10 @@ The report opens with four scores out of 10 and four yes/no checks, judged on th
 Next to each score, `jev-review` prints the matching criteria sentence from `questions.json`, so you see what a `7.5/10` means without memorising the rubric.
 
 Below that sits the per-section table. Every `#`, `##`, or `###` heading (up to 12, ignoring hashes inside code fences) gets three numbers in the same call: `keep` (would a reader keep reading, /10), `clarity` (/10), and `wall` (% yes for a wall of plain paragraphs). That table is where I start editing: I go straight to the heading where `keep` dips or `wall` spikes.
+
+![The section table from the same run: keep, clarity and wall for each of the six sections. "Installing jev-review" has the lowest clarity at 5.8](images/sections.png)
+
+In this draft, "Installing jev-review and setting up your key" has the lowest clarity, 5.8, so that is the section I would rewrite first.
 
 Then comes `TARGETS MET` or a `MISSED:` list, plus a `Borderline` line whenever `--runs` is greater than 1. A metric is marked `borderline` (or `~` in `--compare` tables) when the target falls inside the min-max range. Treat a borderline miss as a reason to reread that section before rewriting anything.
 
