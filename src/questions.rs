@@ -198,7 +198,7 @@ impl Questions {
             }
         }
         for (k, _) in &q.targets {
-            let image_target = k == "imagefit" || k == "imagealt";
+            let image_target = crate::grade::IMAGE_TARGETS.iter().any(|(key, _)| key == k);
             if !image_target && get(&q.scores, k).is_none() && get(&q.checks, k).is_none() {
                 return err(format!("config: target \"{k}\" matches no score or check"));
             }

@@ -5,6 +5,7 @@
 
 mod article;
 mod env;
+mod grade;
 mod http;
 mod images;
 mod questions;
@@ -12,6 +13,7 @@ mod report;
 mod review;
 
 use clap::Parser;
+use grade::Grade;
 use http::{Http, UreqHttp};
 use questions::{err, load_config, Questions, ReviewError, PRICE_PER_MTOK};
 use serde_json::json;
@@ -129,27 +131,21 @@ fn run(
     if unique.len() < names.len() {
         names = files.clone();
     }
-    let (text, data, code);
+    let grades: Vec<Option<Grade>> = results.iter().map(|r| targets.map(|t| Grade::of(r, t))).collect();
+    let code = grade::exit_code(&grades);
+    let (text, data);
     if compare.is_some() {
-        text = report::format_compare(&names, &results, targets, args.price);
-        let files_json: Vec<_> = results.iter().zip(&files).map(|(r, f)| report::result_json(r, targets, args.price, Some(f))).collect();
-        let failed: Vec<bool> = match targets {
-            Some(t) => results.iter().map(|r| !review::check_targets(r, t).is_empty()).collect(),
-            None => vec![false],
-        };
-        code = if failed.iter().all(|x| *x) { 1 } else { 0 };
+        text = report::format_compare(&names, &results, &grades, args.price);
+        let files_json: Vec<_> =
+            results.iter().zip(&grades).zip(&files).map(|((r, g), f)| report::result_json(r, g.as_ref(), args.price, Some(f))).collect();
         let passed = match targets {
-            Some(_) => json!(failed.iter().map(|x| !x).collect::<Vec<_>>()),
+            Some(_) => json!(grades.iter().map(|g| g.as_ref().is_some_and(Grade::passed)).collect::<Vec<_>>()),
             None => json!(null),
         };
         data = json!({"files": files_json, "passed": passed});
     } else {
-        text = report::format_report(&results[0], targets, args.price);
-        data = report::result_json(&results[0], targets, args.price, None);
-        code = match targets {
-            Some(t) if !review::check_targets(&results[0], t).is_empty() => 1,
-            _ => 0,
-        };
+        text = report::format_report(&results[0], grades[0].as_ref(), args.price);
+        data = report::result_json(&results[0], grades[0].as_ref(), args.price, None);
     }
     let shown = if args.json { serde_json::to_string_pretty(&data).unwrap_or_default() } else { text.clone() };
     writeln!(out, "{shown}").map_err(|e| ReviewError(e.to_string()))?;

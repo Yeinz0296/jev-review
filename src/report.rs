@@ -1,7 +1,8 @@
 //! Text, compare and JSON output, and the log file.
 
-use crate::questions::{get, Ordered, ReviewError, Target};
-use crate::review::{check_targets, image_misses, judge_all, Aggregate, Kind, Metric, Stat};
+use crate::questions::{get, ReviewError};
+use crate::grade::Grade;
+use crate::review::{Aggregate, Kind, Metric, Stat};
 use serde_json::{json, Map, Value};
 use std::io::Write;
 
@@ -67,30 +68,32 @@ fn cost_lines(result: &Aggregate, price: f64) -> Vec<String> {
 }
 
 /// The Images table, empty when no images were sent. Misses are marked when targets are set.
-fn image_lines(result: &Aggregate, targets: Option<&Ordered<Target>>, title: &str) -> Vec<String> {
+fn image_lines(result: &Aggregate, grade: Option<&Grade>, title: &str) -> Vec<String> {
     if result.images.is_empty() {
         return Vec::new();
     }
-    let mark = |st: &Stat, key: &str| if image_misses(st, key, targets) { " MISS" } else { "" };
+    let mark = |key: &str, src: &str| match grade.and_then(|g| g.image(key, src)) {
+        Some(t) => format!("{}{}", if t.met { "" } else { " MISS" }, if t.borderline { " borderline" } else { "" }),
+        None => String::new(),
+    };
     let mut lines = vec![format!("\n{title} (fits its section % yes, alt text matches % yes):")];
     for i in &result.images {
-        let alt = i.alt_matches.map_or_else(|| "alt none".to_string(), |a| format!("alt {:>3.0}%{}", a.mean, mark(&a, "imagealt")));
-        lines.push(format!("  fits {:>3.0}%{}  {alt}  {}", i.fits.mean, mark(&i.fits, "imagefit"), i.src));
+        let alt = i.alt_matches.map_or_else(|| "alt none".to_string(), |a| format!("alt {:>3.0}%{}", a.mean, mark("imagealt", &i.src)));
+        lines.push(format!("  fits {:>3.0}%{}  {alt}  {}", i.fits.mean, mark("imagefit", &i.src), i.src));
     }
     lines
 }
 
-pub fn format_report(result: &Aggregate, targets: Option<&Ordered<Target>>, price: f64) -> String {
+pub fn format_report(result: &Aggregate, grade: Option<&Grade>, price: f64) -> String {
     let n = result.runs;
-    let judged = targets.map(|t| judge_all(&result.metrics, t)).unwrap_or_default();
     let mut lines: Vec<String> = Vec::new();
     if n > 1 {
         lines.push(format!("{n} runs: mean (min-max)"));
     }
     for (k, m) in &result.metrics {
         let mut mark = String::new();
-        if let Some(j) = judged.iter().find(|j| &j.key == k) {
-            mark = if j.ok { "ok".to_string() } else { format!("MISS (target {})", j.target.text()) };
+        if let Some(j) = grade.and_then(|g| g.metric(k)) {
+            mark = if j.met { "ok".to_string() } else { format!("MISS (target {})", j.target.text()) };
             if j.borderline {
                 mark += " borderline";
             }
@@ -114,19 +117,15 @@ pub fn format_report(result: &Aggregate, targets: Option<&Ordered<Target>>, pric
     for h in &result.headlines {
         lines.push(format!("  headline {:>5.1}  {}", h.stat.mean, h.text));
     }
-    lines.extend(image_lines(result, targets, "Images"));
-    if let Some(targets) = targets {
-        let misses = check_targets(result, targets);
+    lines.extend(image_lines(result, grade, "Images"));
+    if let Some(grade) = grade {
+        let misses = grade.misses();
         if misses.is_empty() {
             lines.push("\nTARGETS MET".to_string());
         } else {
             lines.push(format!("\nMISSED:\n  {}", misses.join("\n  ")));
         }
-        let border: Vec<&str> = judged
-            .iter()
-            .filter(|j| j.borderline)
-            .filter_map(|j| get(&result.metrics, &j.key).map(|m| m.label.as_str()))
-            .collect();
+        let border = grade.borderline_labels();
         if !border.is_empty() {
             lines.push(format!("Borderline (target inside the min-max range): {}", border.join(", ")));
         }
@@ -139,37 +138,41 @@ pub fn format_report(result: &Aggregate, targets: Option<&Ordered<Target>>, pric
     lines.join("\n")
 }
 
-pub fn format_compare(names: &[String], results: &[Aggregate], targets: Option<&Ordered<Target>>, price: f64) -> String {
-    let cols: Vec<_> = results.iter().map(|r| targets.map(|t| judge_all(&r.metrics, t)).unwrap_or_default()).collect();
+pub fn format_compare(names: &[String], results: &[Aggregate], grades: &[Option<Grade>], price: f64) -> String {
+    let first = grades.iter().flatten().next();
     let runs = results.iter().map(|r| r.runs).max().unwrap_or(1);
     let mut header = vec!["Metric".to_string()];
     header.extend(names.iter().cloned());
-    if targets.is_some() {
+    if first.is_some() {
         header.push("Target".to_string());
     }
     let mut rows: Vec<Vec<String>> = Vec::new();
     for (k, m) in &results[0].metrics {
         let mut row = vec![m.label.clone()];
-        for (r, judged) in results.iter().zip(&cols) {
+        for (r, g) in results.iter().zip(grades) {
             let rm = get(&r.metrics, k).unwrap_or(m);
             let mut cell = fmt_stat(rm, r.runs > 1, true);
-            if let Some(j) = judged.iter().find(|j| &j.key == k) {
+            if let Some(j) = g.as_ref().and_then(|g| g.metric(k)) {
                 cell += " ";
-                cell += if j.ok { "ok" } else { "MISS" };
+                cell += if j.met { "ok" } else { "MISS" };
                 if j.borderline {
                     cell += "~";
                 }
             }
             row.push(cell);
         }
-        if let Some(t) = targets {
-            row.push(get(t, k).map_or("-".to_string(), |t| t.text()));
+        if let Some(g) = first {
+            row.push(g.metric(k).map_or("-".to_string(), |t| t.target.text()));
         }
         rows.push(row);
     }
-    if let Some(t) = targets {
+    if first.is_some() {
         let mut row = vec!["All targets".to_string()];
-        row.extend(results.iter().map(|r| if check_targets(r, t).is_empty() { "PASS" } else { "MISS" }.to_string()));
+        row.extend(grades.iter().map(|g| match g {
+            Some(g) if g.passed() => "PASS".to_string(),
+            Some(_) => "MISS".to_string(),
+            None => String::new(),
+        }));
         row.push(String::new());
         rows.push(row);
     }
@@ -186,8 +189,8 @@ pub fn format_compare(names: &[String], results: &[Aggregate], targets: Option<&
     if runs > 1 {
         out.push("\nValues are the mean over runs, with (min-max). ~ marks a target inside that range.".to_string());
     }
-    for (name, r) in names.iter().zip(results) {
-        out.extend(image_lines(r, targets, &format!("Images in {name}")));
+    for ((name, r), g) in names.iter().zip(results).zip(grades) {
+        out.extend(image_lines(r, g.as_ref(), &format!("Images in {name}")));
     }
     for (name, r) in names.iter().zip(results) {
         for line in cost_lines(r, price) {
@@ -218,8 +221,7 @@ fn stat_json(s: &Stat, kind: Kind) -> Value {
     json!({"mean": num(kind, s.mean), "min": num(kind, s.min), "max": num(kind, s.max)})
 }
 
-pub fn result_json(result: &Aggregate, targets: Option<&Ordered<Target>>, price: f64, path: Option<&str>) -> Value {
-    let judged = targets.map(|t| judge_all(&result.metrics, t)).unwrap_or_default();
+pub fn result_json(result: &Aggregate, grade: Option<&Grade>, price: f64, path: Option<&str>) -> Value {
     let mut metrics = Map::new();
     for (k, m) in &result.metrics {
         let mut o = Map::new();
@@ -274,8 +276,8 @@ pub fn result_json(result: &Aggregate, targets: Option<&Ordered<Target>>, price:
             .collect();
         out.insert("images".into(), Value::Array(images));
     }
-    out.insert("misses".into(), json!(targets.map(|t| check_targets(result, t)).unwrap_or_default()));
-    out.insert("borderline".into(), json!(judged.iter().filter(|j| j.borderline).map(|j| j.key.clone()).collect::<Vec<_>>()));
+    out.insert("misses".into(), json!(grade.map(Grade::misses).unwrap_or_default()));
+    out.insert("borderline".into(), json!(grade.map(Grade::borderline_names).unwrap_or_default()));
     out.insert(
         "cost".into(),
         json!({"inputTokens": result.input_tokens, "totalInputTokens": total, "pricePerMillion": price,
@@ -287,7 +289,7 @@ pub fn result_json(result: &Aggregate, targets: Option<&Ordered<Target>>, price:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::questions::Questions;
+    use crate::questions::{Ordered, Questions, Target};
     use crate::review::{HeadlineStat, ImageStat, SectionStat};
 
     fn st(mean: f64, spread: f64) -> Stat {
@@ -319,28 +321,42 @@ mod tests {
         Questions::defaults().targets
     }
 
+    /// The text report of `r`, graded against `t` when given.
+    fn report_of(r: &Aggregate, t: Option<&Ordered<Target>>) -> String {
+        format_report(r, t.map(|t| Grade::of(r, t)).as_ref(), 0.042)
+    }
+
+    fn json_of(r: &Aggregate, t: Option<&Ordered<Target>>, path: Option<&str>) -> Value {
+        result_json(r, t.map(|t| Grade::of(r, t)).as_ref(), 0.042, path)
+    }
+
+    fn table(names: &[String], rs: &[Aggregate], t: Option<&Ordered<Target>>) -> String {
+        let grades: Vec<Option<Grade>> = rs.iter().map(|r| t.map(|t| Grade::of(r, t))).collect();
+        format_compare(names, rs, &grades, 0.042)
+    }
+
     #[test]
     fn report_text() {
         let t = targets();
-        let text = format_report(&make_result(7.5, 3, 0.2), Some(&t), 0.042);
+        let text = report_of(&make_result(7.5, 3, 0.2), Some(&t));
         assert!(text.contains("7.5/10 (7.3-7.7)"));
         assert!(text.contains("keep  6.1  clarity  6.5  wall  72%  One"));
         assert!(text.contains("  headline   6.0  Alt"));
         assert!(text.contains("TARGETS MET"));
         assert!(text.contains("3 runs: mean (min-max)"));
         assert!(text.contains("total: input tokens 37,035"));
-        let single = format_report(&make_result(7.5, 1, 0.0), Some(&t), 0.042);
+        let single = report_of(&make_result(7.5, 1, 0.0), Some(&t));
         assert!(single.contains("input tokens 12,345 · about $0.0005 at $0.042 per million input tokens (output is free)"));
     }
 
     #[test]
     fn report_miss_and_no_targets() {
         let t = targets();
-        let text = format_report(&make_result(5.0, 1, 0.0), Some(&t), 0.042);
+        let text = report_of(&make_result(5.0, 1, 0.0), Some(&t));
         assert!(text.contains("MISSED:"));
         assert!(text.contains("MISS (target >= 7)"));
         assert!(text.contains("  Headline: 5.0 (target >= 7)"));
-        let plain = format_report(&make_result(5.0, 1, 0.0), None, 0.042);
+        let plain = report_of(&make_result(5.0, 1, 0.0), None);
         assert!(!plain.contains("MISSED"));
         assert!(!plain.contains("TARGETS MET"));
     }
@@ -348,7 +364,7 @@ mod tests {
     #[test]
     fn report_borderline_line() {
         let t = targets();
-        let text = format_report(&make_result(7.0, 3, 0.5), Some(&t), 0.042);
+        let text = report_of(&make_result(7.0, 3, 0.5), Some(&t));
         assert!(text.contains("ok borderline"));
         assert!(text.contains("Borderline (target inside the min-max range): Headline"));
     }
@@ -357,7 +373,7 @@ mod tests {
     fn compare_table() {
         let t = targets();
         let names = vec!["a.md".to_string(), "b.md".to_string()];
-        let table = format_compare(&names, &[make_result(8.0, 1, 0.0), make_result(6.0, 1, 0.0)], Some(&t), 0.042);
+        let table = table(&names, &[make_result(8.0, 1, 0.0), make_result(6.0, 1, 0.0)], Some(&t));
         let first = table.lines().next().unwrap();
         assert!(first.starts_with("Metric"));
         assert!(first.contains("a.md"));
@@ -374,7 +390,7 @@ mod tests {
     #[test]
     fn compare_without_targets_has_no_target_column() {
         let names = vec!["a.md".to_string()];
-        let table = format_compare(&names, &[make_result(8.0, 1, 0.0)], None, 0.042);
+        let table = table(&names, &[make_result(8.0, 1, 0.0)], None);
         assert!(!table.contains("Target"));
         assert!(!table.contains("All targets"));
     }
@@ -396,14 +412,14 @@ mod tests {
     #[test]
     fn json_shape() {
         let t = targets();
-        let v = result_json(&make_result(8.0, 2, 0.0), Some(&t), 0.042, None);
+        let v = json_of(&make_result(8.0, 2, 0.0), Some(&t), None);
         let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(keys, ["model", "runs", "metrics", "sections", "headlines", "misses", "borderline", "cost"]);
         assert_eq!(v["metrics"]["headline"]["mean"], 8.0);
         assert_eq!(v["metrics"]["wall"]["mean"], 20);
         assert_eq!(v["cost"]["totalInputTokens"], 24690);
         assert_eq!(v["cost"]["usd"], 0.001037);
-        let with_file = result_json(&make_result(8.0, 1, 0.0), None, 0.042, Some("a.md"));
+        let with_file = json_of(&make_result(8.0, 1, 0.0), None, Some("a.md"));
         assert_eq!(with_file.as_object().unwrap().keys().next().unwrap(), "file");
         assert_eq!(with_file["misses"].as_array().unwrap().len(), 0);
     }
@@ -419,13 +435,13 @@ mod tests {
 
     #[test]
     fn images_table_and_json() {
-        let text = format_report(&with_images(), None, 0.042);
+        let text = report_of(&with_images(), None);
         assert!(text.contains("\nImages (fits its section % yes, alt text matches % yes):"), "{text}");
         assert!(text.contains("  fits  80%  alt  90%  chart.png"), "{text}");
         assert!(text.contains("  fits  35%  alt none  https://x.test/b.jpg"), "{text}");
-        assert!(!format_report(&make_result(8.0, 1, 0.0), None, 0.042).contains("Images ("));
+        assert!(!report_of(&make_result(8.0, 1, 0.0), None).contains("Images ("));
 
-        let v = result_json(&with_images(), None, 0.042, None);
+        let v = json_of(&with_images(), None, None);
         assert_eq!(v["images"][0]["src"], "chart.png");
         assert_eq!(v["images"][0]["fits"]["mean"], 80);
         assert_eq!(v["images"][0]["altMatches"]["mean"], 90);
@@ -437,13 +453,24 @@ mod tests {
     #[test]
     fn images_in_compare_and_marked_misses() {
         let t: Ordered<Target> = vec![("imagefit".into(), Target::Min(50.0))];
-        let text = format_report(&with_images(), Some(&t), 0.042);
+        let text = report_of(&with_images(), Some(&t));
         assert!(text.contains("  fits  35% MISS  alt none  https://x.test/b.jpg"), "{text}");
         assert!(text.contains("  fits  80%  alt  90%  chart.png"), "{text}");
-        let table = format_compare(&["a.md".into(), "b.md".into()], &[with_images(), make_result(8.0, 1, 0.0)], None, 0.042);
+        let table = table(&["a.md".into(), "b.md".into()], &[with_images(), make_result(8.0, 1, 0.0)], None);
         assert!(table.contains("\nImages in a.md (fits its section % yes, alt text matches % yes):"), "{table}");
         assert!(table.contains("  fits  80%  alt  90%  chart.png"), "{table}");
         assert!(!table.contains("Images in b.md"), "{table}");
+    }
+
+    #[test]
+    fn image_borderline_in_table_text_and_json() {
+        let mut r = with_images();
+        r.images[1].fits = Stat { mean: 48.0, min: 40.0, max: 60.0 };
+        let t: Ordered<Target> = vec![("imagefit".into(), Target::Min(50.0))];
+        let out = report_of(&r, Some(&t));
+        assert!(out.contains("  fits  48% MISS borderline  alt none  https://x.test/b.jpg"), "{out}");
+        assert!(out.contains("Borderline (target inside the min-max range): Image fits its section, https://x.test/b.jpg"), "{out}");
+        assert_eq!(json_of(&r, Some(&t), None)["borderline"], json!(["imagefit:https://x.test/b.jpg"]));
     }
 
     #[test]

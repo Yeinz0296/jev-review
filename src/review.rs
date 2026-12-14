@@ -3,7 +3,7 @@
 use crate::article::{split_sections, Section};
 use crate::images::{base64, Prepared};
 use crate::http::{post_jev, Http};
-use crate::questions::{err, get, Ordered, Questions, ReviewError, Target, MODEL};
+use crate::questions::{err, get, Ordered, Questions, ReviewError, MODEL};
 use serde_json::{json, Map, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -369,76 +369,6 @@ pub fn review(
     Ok(agg)
 }
 
-// ---------------------------------------------------------------- targets
-
-/// (ok, borderline). Borderline: runs disagree and the target is inside the spread.
-pub fn judge(s: &Stat, target: Target) -> (bool, bool) {
-    let ok = match target {
-        Target::Max(n) => s.mean <= n,
-        Target::Min(n) => s.mean >= n,
-    };
-    let lim = target.limit();
-    (ok, s.min < s.max && s.min <= lim && lim <= s.max)
-}
-
-pub struct Judged {
-    pub key: String,
-    pub ok: bool,
-    pub borderline: bool,
-    pub target: Target,
-}
-
-pub fn judge_all(metrics: &Ordered<Metric>, targets: &Ordered<Target>) -> Vec<Judged> {
-    targets
-        .iter()
-        .filter_map(|(k, t)| {
-            let m = get(metrics, k)?;
-            let (ok, borderline) = judge(&m.stat, *t);
-            Some(Judged { key: k.clone(), ok, borderline, target: *t })
-        })
-        .collect()
-}
-
-/// The mean as printed: a score keeps its decimal (7.0), a check is a whole number.
-pub fn mean_text(m: &Metric) -> String {
-    match m.kind {
-        Kind::Score => format!("{:?}", m.stat.mean),
-        Kind::Check => format!("{}", m.stat.mean as i64),
-    }
-}
-
-/// Misses such as "Opening: 6.4 (target >= 7)", with " (borderline)" when it could go either way.
-pub const IMAGE_TARGETS: [(&str, &str); 2] = [("imagefit", "Image fits its section"), ("imagealt", "Alt text matches the image")];
-
-pub fn check_targets(result: &Aggregate, targets: &Ordered<Target>) -> Vec<String> {
-    let mut misses: Vec<String> = judge_all(&result.metrics, targets)
-        .into_iter()
-        .filter(|j| !j.ok)
-        .map(|j| {
-            let m = get(&result.metrics, &j.key).expect("judged metric exists");
-            format!("{}: {} (target {}){}", m.label, mean_text(m), j.target.text(), if j.borderline { " (borderline)" } else { "" })
-        })
-        .collect();
-    for img in &result.images {
-        for (key, label) in IMAGE_TARGETS {
-            let stat = if key == "imagefit" { Some(&img.fits) } else { img.alt_matches.as_ref() };
-            if let (Some(st), Some(t)) = (stat, get(targets, key)) {
-                let (ok, borderline) = judge(st, *t);
-                if !ok {
-                    let tail = if borderline { " (borderline)" } else { "" };
-                    misses.push(format!("{label}, {}: {:.0} (target {}){tail}", img.src, st.mean, t.text()));
-                }
-            }
-        }
-    }
-    misses
-}
-
-/// Whether image stat `key` ("imagefit"/"imagealt") misses its target, if one is set.
-pub fn image_misses(stat: &Stat, key: &str, targets: Option<&Ordered<Target>>) -> bool {
-    targets.and_then(|t| get(t, key)).is_some_and(|t| !judge(stat, *t).0)
-}
-
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -457,46 +387,9 @@ pub mod tests {
         json!({"model": "jev-latest", "answers": answers, "usage": {"input_tokens": tokens}})
     }
 
-    fn metric(mean: f64, lo: f64, hi: f64) -> Stat {
-        Stat { mean, min: lo, max: hi }
-    }
-
     fn built(body: &str, headlines: &[String]) -> (Built, Questions) {
         let q = Questions::defaults();
         (build_questions("T", "S", body, headlines, &q, &[]), q)
-    }
-
-    #[test]
-    fn at_least_and_max_misses() {
-        let mut metrics: Ordered<Metric> = Vec::new();
-        for (k, label, kind, mean) in [("a", "A", Kind::Score, 6.9), ("b", "B", Kind::Check, 25.0), ("c", "C", Kind::Check, 45.0)] {
-            metrics.push((k.into(), Metric { label: label.into(), kind, level: None, stat: metric(mean, mean, mean) }));
-        }
-        let r = Aggregate { model: None, runs: 1, input_tokens: vec![], metrics, sections: vec![], headlines: vec![], images: vec![] };
-        let targets = vec![("a".into(), Target::Min(7.0)), ("b".into(), Target::Max(30.0)), ("c".into(), Target::Max(30.0))];
-        let misses = check_targets(&r, &targets);
-        assert_eq!(misses, ["A: 6.9 (target >= 7)", "C: 45 (target <= 30)"]);
-    }
-
-    #[test]
-    fn exact_boundary_passes() {
-        assert_eq!(judge(&metric(7.0, 7.0, 7.0), Target::Min(7.0)), (true, false));
-        assert_eq!(judge(&metric(30.0, 30.0, 30.0), Target::Max(30.0)), (true, false));
-    }
-
-    #[test]
-    fn borderline() {
-        assert_eq!(judge(&metric(6.7, 6.5, 7.2), Target::Min(7.0)), (false, true));
-        assert_eq!(judge(&metric(7.4, 7.2, 7.6), Target::Min(7.0)), (true, false));
-        assert_eq!(judge(&metric(28.0, 20.0, 35.0), Target::Max(30.0)), (true, true));
-    }
-
-    #[test]
-    fn borderline_miss_text() {
-        let m = Metric { label: "A".into(), kind: Kind::Score, level: None, stat: metric(6.7, 6.5, 7.2) };
-        let r = Aggregate { model: None, runs: 3, input_tokens: vec![], metrics: vec![("a".into(), m)], sections: vec![], headlines: vec![], images: vec![] };
-        let miss = check_targets(&r, &vec![("a".into(), Target::Min(7.0))]);
-        assert!(miss[0].ends_with("(borderline)"));
     }
 
     #[test]
@@ -644,34 +537,6 @@ pub mod tests {
         let text = b.state["article"]["sections"]["s1"]["text"].as_str().unwrap();
         let reference = b.assets.keys().next().unwrap();
         assert!(text.contains(&format!("<img src=\"chart.png\" alt=\"A chart\"> {reference} after")), "{text}");
-    }
-
-    #[test]
-    fn image_targets_add_misses_per_image() {
-        let img = |src: &str, fits: f64, alt: Option<f64>| ImageStat {
-            src: src.into(),
-            alt: String::new(),
-            fits: metric(fits, fits, fits),
-            alt_matches: alt.map(|a| metric(a, a, a)),
-        };
-        let r = Aggregate {
-            model: None,
-            runs: 1,
-            input_tokens: vec![],
-            metrics: vec![],
-            sections: vec![],
-            headlines: vec![],
-            images: vec![img("good.png", 90.0, Some(95.0)), img("bad.png", 30.0, Some(40.0)), img("noalt.png", 80.0, None)],
-        };
-        let t: Ordered<Target> = vec![("imagefit".into(), Target::Min(60.0)), ("imagealt".into(), Target::Min(50.0))];
-        assert_eq!(
-            check_targets(&r, &t),
-            vec![
-                "Image fits its section, bad.png: 30 (target >= 60)".to_string(),
-                "Alt text matches the image, bad.png: 40 (target >= 50)".to_string(),
-            ]
-        );
-        assert!(check_targets(&r, &vec![]).is_empty(), "no image targets, no image misses");
     }
 
     #[test]

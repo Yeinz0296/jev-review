@@ -115,7 +115,7 @@ Add `imagefit` or `imagealt` to the `targets` in a `--config` file. Every image 
 {"targets": {"imagefit": 60, "imagealt": 70}}
 ```
 
-A miss shows as `MISS` in the Images table and in the `MISSED` list.
+A miss shows as `MISS` in the Images table and in the `MISSED` list. A borderline image shows `borderline` and appears on the Borderline line.
 
 Images can also move the article-level scores. In a test, two screenshots full of terminal text raised "Long stretch with no heading, image or code" from 38% to 79%. Jev reads a text-heavy screenshot as more text. A simple chart in the same places kept it near 40%.
 
@@ -173,7 +173,7 @@ How to read it:
 
 - Jev returns scores from 0 to 4. The tool shows them out of 10.
 - A check shows the probability of "yes" as a percentage.
-- The tool judges each target on the mean over all runs.
+- The tool compares each target with the mean over all runs.
 - "Borderline" means the target falls inside the min-max range. That usually calls for a second look at the draft before any rewrite.
 
 The price in the cost line is from December 2026. Check [docs.typesafe.ai/models](https://docs.typesafe.ai/models) for the current price, or use `--price`.
