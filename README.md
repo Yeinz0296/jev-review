@@ -31,7 +31,7 @@ New here? Do the 3 steps in "Start here". They take about 5 minutes.
    | macOS, Intel | `x86_64-apple-darwin.tar.gz` |
    | Windows | `x86_64-pc-windows-msvc.zip` |
 
-   Already have Rust? Run `cargo install --git https://github.com/Yeinz0296/jev-review` instead.
+   Already have Rust? Run `cargo install jev-review` instead.
 
 2. Get an API key at [typesafe.ai](https://typesafe.ai). Put it in a `.env` file:
 
