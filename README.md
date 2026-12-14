@@ -89,19 +89,33 @@ With `--images`, Jev also sees the pictures in the article. It answers two quest
 1. Does the image fit the part of the article it is in?
 2. Does the alt text describe the image? The tool skips this one when there is no alt text.
 
-The answers appear in an "Images" table and in `--json`. They have no targets, so they do not change the exit code.
+The answers appear in an "Images" table and in `--json`, also with `--compare`. By default they have no targets, so they do not change the exit code. See "Image targets" below.
 
 Where images come from:
 
+- Both `![alt](src)` and HTML `<img src="..." alt="...">` count.
 - A path like `images/a.png` is read from disk, next to the article.
 - A full `https://` URL is downloaded.
 - A site path like `/images/a.png` needs `--image-base` with your site's URL.
 
-Limits:
+Jev takes PNG or JPEG with each side from 280 to 1568 pixels. The tool fits each image to that before it sends it:
 
-- PNG or JPEG only, each side 280 to 1568 pixels, 16 MiB at most.
-- The tool sends up to 10 images. It skips an image outside the limits and prints a warning.
-- The Images table does not appear with `--compare`.
+- A bigger image is shrunk. A 4000x3000 photo is sent as 1568x1176.
+- A side under 280 pixels is raised to 280.
+- GIF and WebP are converted to PNG.
+- An image that already fits is sent as it is.
+
+The tool prints one line for each image it changes or skips. It sends up to 10 images. It skips an image it cannot read, or one too long and thin to fit, such as 60x2000.
+
+### Image targets
+
+Add `imagefit` or `imagealt` to the `targets` in a `--config` file. Every image must then meet the target, or the run exits with 1:
+
+```json
+{"targets": {"imagefit": 60, "imagealt": 70}}
+```
+
+A miss shows as `MISS` in the Images table and in the `MISSED` list.
 
 Images can also move the article-level scores. In a test, two screenshots full of terminal text raised "Long stretch with no heading, image or code" from 38% to 79%. Jev reads a text-heavy screenshot as more text. A simple chart in the same places kept it near 40%.
 

@@ -198,7 +198,8 @@ impl Questions {
             }
         }
         for (k, _) in &q.targets {
-            if get(&q.scores, k).is_none() && get(&q.checks, k).is_none() {
+            let image_target = k == "imagefit" || k == "imagealt";
+            if !image_target && get(&q.scores, k).is_none() && get(&q.checks, k).is_none() {
                 return err(format!("config: target \"{k}\" matches no score or check"));
             }
         }
@@ -298,6 +299,14 @@ mod tests {
         let q = Questions::defaults().with_config(&cfg).unwrap();
         assert_eq!(q.scores[1].0, "opening");
         assert_eq!(q.scores[1].1.label, "Op");
+    }
+
+    #[test]
+    fn image_targets_are_allowed_in_config() {
+        let q = Questions::defaults().with_config(&serde_json::json!({"targets": {"imagefit": 60, "imagealt": {"max": 90}}})).unwrap();
+        assert_eq!(get(&q.targets, "imagefit"), Some(&Target::Min(60.0)));
+        assert_eq!(get(&q.targets, "imagealt"), Some(&Target::Max(90.0)));
+        assert!(get(&Questions::defaults().targets, "imagefit").is_none(), "off by default");
     }
 
     #[test]

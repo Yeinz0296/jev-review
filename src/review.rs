@@ -77,20 +77,10 @@ fn strings(v: &[String]) -> Value {
     Value::Array(v.iter().map(|s| Value::String(s.clone())).collect())
 }
 
-/// `text` with ` reference` after the first `![...](src)` image, or None if `src` is not there.
+/// `text` with ` reference` after the first image whose src is `src`, or None if there is none.
 fn inline_image(text: &str, src: &str, reference: &str) -> Option<String> {
-    let needle = format!("]({src}");
-    let mut from = 0;
-    while let Some(pos) = text[from..].find(&needle) {
-        let after = from + pos + needle.len();
-        let next = text[after..].chars().next();
-        if matches!(next, Some(')') | Some(' ') | Some('\t')) {
-            let close = after + text[after..].find(')')? + 1;
-            return Some(format!("{} {reference}{}", &text[..close], &text[close..]));
-        }
-        from = after;
-    }
-    None
+    let (_, end, _, _) = crate::images::image_spans(text).into_iter().find(|s| s.3 == src)?;
+    Some(format!("{} {reference}{}", &text[..end], &text[end..]))
 }
 
 /// A reference string that cannot occur in the article by accident.
@@ -418,15 +408,35 @@ pub fn mean_text(m: &Metric) -> String {
 }
 
 /// Misses such as "Opening: 6.4 (target >= 7)", with " (borderline)" when it could go either way.
+pub const IMAGE_TARGETS: [(&str, &str); 2] = [("imagefit", "Image fits its section"), ("imagealt", "Alt text matches the image")];
+
 pub fn check_targets(result: &Aggregate, targets: &Ordered<Target>) -> Vec<String> {
-    judge_all(&result.metrics, targets)
+    let mut misses: Vec<String> = judge_all(&result.metrics, targets)
         .into_iter()
         .filter(|j| !j.ok)
         .map(|j| {
             let m = get(&result.metrics, &j.key).expect("judged metric exists");
             format!("{}: {} (target {}){}", m.label, mean_text(m), j.target.text(), if j.borderline { " (borderline)" } else { "" })
         })
-        .collect()
+        .collect();
+    for img in &result.images {
+        for (key, label) in IMAGE_TARGETS {
+            let stat = if key == "imagefit" { Some(&img.fits) } else { img.alt_matches.as_ref() };
+            if let (Some(st), Some(t)) = (stat, get(targets, key)) {
+                let (ok, borderline) = judge(st, *t);
+                if !ok {
+                    let tail = if borderline { " (borderline)" } else { "" };
+                    misses.push(format!("{label}, {}: {:.0} (target {}){tail}", img.src, st.mean, t.text()));
+                }
+            }
+        }
+    }
+    misses
+}
+
+/// Whether image stat `key` ("imagefit"/"imagealt") misses its target, if one is set.
+pub fn image_misses(stat: &Stat, key: &str, targets: Option<&Ordered<Target>>) -> bool {
+    targets.and_then(|t| get(t, key)).is_some_and(|t| !judge(stat, *t).0)
 }
 
 #[cfg(test)]
@@ -624,6 +634,44 @@ pub mod tests {
         let plain = review(&fake, "key", &article, &[], 1, &q, &[]).unwrap();
         assert!(plain.images.is_empty());
         assert!(fake.headers.borrow()[2].is_empty(), "no images, no header");
+    }
+
+    #[test]
+    fn html_images_go_inline_after_the_tag() {
+        let q = Questions::defaults();
+        let body = "## One\n\nText <img src=\"chart.png\" alt=\"A chart\"> after";
+        let b = build_questions("T", "S", body, &[], &q, &[photo("chart.png", "A chart")]);
+        let text = b.state["article"]["sections"]["s1"]["text"].as_str().unwrap();
+        let reference = b.assets.keys().next().unwrap();
+        assert!(text.contains(&format!("<img src=\"chart.png\" alt=\"A chart\"> {reference} after")), "{text}");
+    }
+
+    #[test]
+    fn image_targets_add_misses_per_image() {
+        let img = |src: &str, fits: f64, alt: Option<f64>| ImageStat {
+            src: src.into(),
+            alt: String::new(),
+            fits: metric(fits, fits, fits),
+            alt_matches: alt.map(|a| metric(a, a, a)),
+        };
+        let r = Aggregate {
+            model: None,
+            runs: 1,
+            input_tokens: vec![],
+            metrics: vec![],
+            sections: vec![],
+            headlines: vec![],
+            images: vec![img("good.png", 90.0, Some(95.0)), img("bad.png", 30.0, Some(40.0)), img("noalt.png", 80.0, None)],
+        };
+        let t: Ordered<Target> = vec![("imagefit".into(), Target::Min(60.0)), ("imagealt".into(), Target::Min(50.0))];
+        assert_eq!(
+            check_targets(&r, &t),
+            vec![
+                "Image fits its section, bad.png: 30 (target >= 60)".to_string(),
+                "Alt text matches the image, bad.png: 40 (target >= 50)".to_string(),
+            ]
+        );
+        assert!(check_targets(&r, &vec![]).is_empty(), "no image targets, no image misses");
     }
 
     #[test]

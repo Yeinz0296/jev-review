@@ -54,7 +54,59 @@ pub fn base64(data: &[u8]) -> String {
     out
 }
 
-/// `![alt](src)` images in Markdown text, outside code fences, in order.
+/// Images in one piece of text: (start, end, alt, src) for `![alt](src)` and `<img>` tags,
+/// in order. `end` is just past the image's closing `)` or `>`.
+pub fn image_spans(text: &str) -> Vec<(usize, usize, String, String)> {
+    let mut spans = Vec::new();
+    // Markdown: ![alt](src "title")
+    let mut from = 0;
+    while let Some(start) = text[from..].find("![").map(|i| from + i) {
+        let rest = &text[start + 2..];
+        let Some(close) = rest.find("](") else { break };
+        let after = start + 2 + close + 2;
+        let Some(end) = text[after..].find(')').map(|i| after + i + 1) else { break };
+        let alt = &rest[..close];
+        // `src "title"`: the src is the first word.
+        let src = text[after..end - 1].split_whitespace().next().unwrap_or("");
+        if !src.is_empty() && !alt.contains('\n') {
+            spans.push((start, end, alt.trim().to_string(), src.to_string()));
+        }
+        from = end;
+    }
+    // HTML: <img src="..." alt="...">, any attribute order, either quote, any case
+    let lower = text.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(start) = lower[from..].find("<img").map(|i| from + i) {
+        let Some(end) = lower[start..].find('>').map(|i| start + i + 1) else { break };
+        let tag = &text[start..end];
+        if let Some(src) = html_attr(tag, "src").filter(|s| !s.is_empty()) {
+            spans.push((start, end, html_attr(tag, "alt").unwrap_or_default(), src));
+        }
+        from = end;
+    }
+    spans.sort_by_key(|s| s.0);
+    spans
+}
+
+/// The value of attribute `name` in an HTML tag, quoted with " or ' or unquoted.
+fn html_attr(tag: &str, name: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(i) = lower[from..].find(&format!("{name}=")).map(|i| from + i) {
+        from = i + name.len() + 1;
+        if !lower[..i].ends_with(|c: char| c.is_whitespace()) {
+            continue;
+        }
+        let rest = &tag[from..];
+        return Some(match rest.chars().next() {
+            Some(q @ ('"' | '\'')) => rest[1..].split(q).next().unwrap_or("").to_string(),
+            _ => rest.split(|c: char| c.is_whitespace() || c == '>' || c == '/').next().unwrap_or("").to_string(),
+        });
+    }
+    None
+}
+
+/// `![alt](src)` and `<img>` images in Markdown text, outside code fences, in order.
 pub fn find_images(text: &str) -> Vec<(String, String)> {
     let mut found = Vec::new();
     let mut fenced = false;
@@ -63,22 +115,8 @@ pub fn find_images(text: &str) -> Vec<(String, String)> {
             fenced = !fenced;
             continue;
         }
-        if fenced {
-            continue;
-        }
-        let mut rest = line;
-        while let Some(start) = rest.find("![") {
-            rest = &rest[start + 2..];
-            let Some(close) = rest.find("](") else { break };
-            let alt = &rest[..close];
-            let after = &rest[close + 2..];
-            let Some(end) = after.find(')') else { break };
-            // `src "title"`: the src is the first word.
-            let src = after[..end].split_whitespace().next().unwrap_or("");
-            if !src.is_empty() {
-                found.push((alt.trim().to_string(), src.to_string()));
-            }
-            rest = &after[end + 1..];
+        if !fenced {
+            found.extend(image_spans(line).into_iter().map(|(_, _, alt, src)| (alt, src)));
         }
     }
     found
@@ -334,6 +372,15 @@ pub mod tests {
             ]
         );
         assert!(find_images("a [link](x.png) and !not an image").is_empty());
+    }
+
+    #[test]
+    fn finds_html_img_tags() {
+        let text = "<p>See <img src=\"a.png\" alt=\"Chart A\"> and <IMG alt='B' src='https://x.test/b.jpg' /></p>\n<img class=\"x\">";
+        assert_eq!(
+            find_images(text),
+            vec![("Chart A".to_string(), "a.png".to_string()), ("B".to_string(), "https://x.test/b.jpg".to_string())]
+        );
     }
 
     #[test]

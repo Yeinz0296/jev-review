@@ -1,7 +1,7 @@
 //! Text, compare and JSON output, and the log file.
 
 use crate::questions::{get, Ordered, ReviewError, Target};
-use crate::review::{check_targets, judge_all, Aggregate, Kind, Metric, Stat};
+use crate::review::{check_targets, image_misses, judge_all, Aggregate, Kind, Metric, Stat};
 use serde_json::{json, Map, Value};
 use std::io::Write;
 
@@ -66,6 +66,20 @@ fn cost_lines(result: &Aggregate, price: f64) -> Vec<String> {
     }
 }
 
+/// The Images table, empty when no images were sent. Misses are marked when targets are set.
+fn image_lines(result: &Aggregate, targets: Option<&Ordered<Target>>, title: &str) -> Vec<String> {
+    if result.images.is_empty() {
+        return Vec::new();
+    }
+    let mark = |st: &Stat, key: &str| if image_misses(st, key, targets) { " MISS" } else { "" };
+    let mut lines = vec![format!("\n{title} (fits its section % yes, alt text matches % yes):")];
+    for i in &result.images {
+        let alt = i.alt_matches.map_or_else(|| "alt none".to_string(), |a| format!("alt {:>3.0}%{}", a.mean, mark(&a, "imagealt")));
+        lines.push(format!("  fits {:>3.0}%{}  {alt}  {}", i.fits.mean, mark(&i.fits, "imagefit"), i.src));
+    }
+    lines
+}
+
 pub fn format_report(result: &Aggregate, targets: Option<&Ordered<Target>>, price: f64) -> String {
     let n = result.runs;
     let judged = targets.map(|t| judge_all(&result.metrics, t)).unwrap_or_default();
@@ -100,13 +114,7 @@ pub fn format_report(result: &Aggregate, targets: Option<&Ordered<Target>>, pric
     for h in &result.headlines {
         lines.push(format!("  headline {:>5.1}  {}", h.stat.mean, h.text));
     }
-    if !result.images.is_empty() {
-        lines.push("\nImages (fits its section % yes, alt text matches % yes):".to_string());
-        for i in &result.images {
-            let alt = i.alt_matches.map_or_else(|| "alt none".to_string(), |a| format!("alt {:>3.0}%", a.mean));
-            lines.push(format!("  fits {:>3.0}%  {alt}  {}", i.fits.mean, i.src));
-        }
-    }
+    lines.extend(image_lines(result, targets, "Images"));
     if let Some(targets) = targets {
         let misses = check_targets(result, targets);
         if misses.is_empty() {
@@ -177,6 +185,9 @@ pub fn format_compare(names: &[String], results: &[Aggregate], targets: Option<&
     out.extend(rows.iter().map(fmt));
     if runs > 1 {
         out.push("\nValues are the mean over runs, with (min-max). ~ marks a target inside that range.".to_string());
+    }
+    for (name, r) in names.iter().zip(results) {
+        out.extend(image_lines(r, targets, &format!("Images in {name}")));
     }
     for (name, r) in names.iter().zip(results) {
         for line in cost_lines(r, price) {
@@ -421,6 +432,18 @@ mod tests {
         assert!(v["images"][1]["altMatches"].is_null());
         let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(keys, ["model", "runs", "metrics", "sections", "headlines", "images", "misses", "borderline", "cost"]);
+    }
+
+    #[test]
+    fn images_in_compare_and_marked_misses() {
+        let t: Ordered<Target> = vec![("imagefit".into(), Target::Min(50.0))];
+        let text = format_report(&with_images(), Some(&t), 0.042);
+        assert!(text.contains("  fits  35% MISS  alt none  https://x.test/b.jpg"), "{text}");
+        assert!(text.contains("  fits  80%  alt  90%  chart.png"), "{text}");
+        let table = format_compare(&["a.md".into(), "b.md".into()], &[with_images(), make_result(8.0, 1, 0.0)], None, 0.042);
+        assert!(table.contains("\nImages in a.md (fits its section % yes, alt text matches % yes):"), "{table}");
+        assert!(table.contains("  fits  80%  alt  90%  chart.png"), "{table}");
+        assert!(!table.contains("Images in b.md"), "{table}");
     }
 
     #[test]
