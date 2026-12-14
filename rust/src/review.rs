@@ -425,6 +425,32 @@ pub mod tests {
     }
 
     #[test]
+    fn review_makes_one_call_per_run() {
+        use crate::http::HttpResponse;
+        use std::cell::RefCell;
+
+        struct Fake {
+            calls: RefCell<Vec<Value>>,
+        }
+        impl Http for Fake {
+            fn post(&self, _: &str, _: &str, body: &str) -> Result<HttpResponse, String> {
+                let payload: Value = serde_json::from_str(body).unwrap();
+                let res = fake_response(payload["questions"].as_object().unwrap(), 3.0, 0.2, 1000);
+                self.calls.borrow_mut().push(payload);
+                Ok(HttpResponse { status: 200, retry_after: None, body: res.to_string() })
+            }
+        }
+
+        let fake = Fake { calls: RefCell::new(Vec::new()) };
+        let article = ("T".to_string(), "S".to_string(), "Intro\n\n## One\n\ntext".to_string());
+        let agg = review(&fake, "key", &article, &[], 3, &Questions::defaults()).unwrap();
+        let calls = fake.calls.borrow();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0]["model"], "jev-latest");
+        assert_eq!(get(&agg.metrics, "headline").unwrap().stat.mean, 7.5);
+    }
+
+    #[test]
     fn missing_answer_is_an_error() {
         let (b, q) = built("x", &[]);
         let mut res = fake_response(&b.questions, 3.0, 0.2, 10);
