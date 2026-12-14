@@ -119,7 +119,7 @@ pub fn build_questions(title: &str, deck: &str, body: &str, headlines: &[String]
     Built { state: Value::Object(state), questions: qs, sections, sids, hids }
 }
 
-/// Python's round(x, 1): correctly rounded, ties to even on the exact binary value.
+/// round(x, 1): correctly rounded, ties to even on the exact binary value.
 pub fn round1(x: f64) -> f64 {
     format!("{x:.1}").parse().unwrap_or(x)
 }
@@ -297,7 +297,7 @@ pub fn judge_all(metrics: &Ordered<Metric>, targets: &Ordered<Target>) -> Vec<Ju
         .collect()
 }
 
-/// The mean as Python prints it: a score keeps its decimal (7.0), a check is a whole number.
+/// The mean as printed: a score keeps its decimal (7.0), a check is a whole number.
 pub fn mean_text(m: &Metric) -> String {
     match m.kind {
         Kind::Score => format!("{:?}", m.stat.mean),
@@ -415,7 +415,7 @@ pub mod tests {
     }
 
     #[test]
-    fn question_order_matches_python() {
+    fn question_order() {
         let (b, _) = built("Intro\n\n## A\ntext", &["Alt".to_string()]);
         let keys: Vec<&str> = b.questions.keys().map(String::as_str).collect();
         assert_eq!(

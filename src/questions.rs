@@ -1,10 +1,10 @@
-//! Default questions and targets (shared with the Python version through questions.json),
+//! Default questions and targets (embedded from questions.json at the repo root),
 //! and the config merge.
 
 use serde_json::Value;
 use std::fmt;
 
-const DEFAULTS_JSON: &str = include_str!("../../questions.json");
+const DEFAULTS_JSON: &str = include_str!("../questions.json");
 
 pub const JEV_URL: &str = "https://api.typesafe.ai/v1/systemone";
 pub const MODEL: &str = "jev-latest";
@@ -61,7 +61,7 @@ impl Target {
     }
 }
 
-/// An insertion-ordered list of (key, value): Python dicts keep order, and so does the output.
+/// An insertion-ordered list of (key, value): config and output keep the order the keys were given in.
 pub type Ordered<T> = Vec<(String, T)>;
 
 pub fn get<'a, T>(list: &'a Ordered<T>, key: &str) -> Option<&'a T> {
@@ -303,14 +303,14 @@ mod tests {
 
     #[test]
     fn example_config_loads() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/config.json");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/config.json");
         let q = Questions::defaults().with_config(&load_config(path).unwrap()).unwrap();
         assert!(get(&q.checks, "jargon").is_some());
         assert_eq!(get(&q.targets, "ai"), Some(&Target::Max(40.0)));
     }
 
     #[test]
-    fn target_text_matches_python() {
+    fn target_text_format() {
         assert_eq!(Target::Min(7.0).text(), ">= 7");
         assert_eq!(Target::Max(30.0).text(), "<= 30");
         assert_eq!(Target::Min(7.5).text(), ">= 7.5");
