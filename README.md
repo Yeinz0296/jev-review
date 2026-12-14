@@ -92,7 +92,7 @@ Scores come back from Jev as 0 to 4 and are shown out of 10. Checks are the prob
 | Ends with a clear point or next step | check | at least 70% |
 | Reads as AI-written | check | at most 60% |
 
-Each section also gets three answers in the same call: would a reader keep reading through it (score), how clear it is (score), and whether it is a wall of plain paragraphs (check). The question wording is in `jev_review.py` and `questions.json`.
+Each section also gets three answers in the same call: would a reader keep reading through it (score), how clear it is (score), and whether it is a wall of plain paragraphs (check). The question wording is in `questions.json`.
 
 ## Runs
 
