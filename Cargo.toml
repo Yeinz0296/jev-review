@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2021"
 description = "Score a Markdown article with Jev (TypeSafe System One) in one API call"
 license = "MIT"
+repository = "https://github.com/Yeinz0296/jev-review"
+readme = "README.md"
+keywords = ["writing", "markdown", "editor", "llm", "jev"]
+categories = ["command-line-utilities", "text-processing"]
+exclude = [".github/", "docs/", ".env.example", "examples/article.md", "examples/scorefile.md"]
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
