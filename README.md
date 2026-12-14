@@ -10,7 +10,7 @@ Score one Markdown article now:
 jev-review article.md
 ```
 
-New here? Do the steps in "Start here". Most of the time goes to installing Rust and building the tool.
+New here? Do the 3 steps in "Start here". They take about 5 minutes.
 
 ## What it does
 
@@ -21,20 +21,25 @@ New here? Do the steps in "Start here". Most of the time goes to installing Rust
 
 ## Start here
 
-1. Install Rust from [rustup.rs](https://rustup.rs). You need it one time only.
-2. Install jev-review:
+1. Download the file for your system from [Releases](https://github.com/Yeinz0296/jev-review/releases/latest). Unpack it and put `jev-review` somewhere on your `PATH`.
 
-   ```sh
-   cargo install --git https://github.com/Yeinz0296/jev-review
-   ```
+   | System | File ends in |
+   |---|---|
+   | Linux, Intel or AMD | `x86_64-unknown-linux-musl.tar.gz` |
+   | Linux, ARM | `aarch64-unknown-linux-musl.tar.gz` |
+   | macOS, Apple silicon | `aarch64-apple-darwin.tar.gz` |
+   | macOS, Intel | `x86_64-apple-darwin.tar.gz` |
+   | Windows | `x86_64-pc-windows-msvc.zip` |
 
-3. Get an API key at [typesafe.ai](https://typesafe.ai). Put it in a `.env` file:
+   Already have Rust? Run `cargo install --git https://github.com/Yeinz0296/jev-review` instead.
+
+2. Get an API key at [typesafe.ai](https://typesafe.ai). Put it in a `.env` file:
 
    ```sh
    JEV_API_KEY=your-key-here
    ```
 
-4. Run `jev-review article.md`.
+3. Run `jev-review article.md`.
 
 ## Where the key comes from
 
@@ -174,6 +179,8 @@ Use `--config FILE.json`. The file can set `targets`, `scores` and `checks`.
 Jev scores change by a few points between identical runs. One run can fall on either side of a target by chance. `--runs N` calls Jev N times. The tool then shows the mean and the min-max range.
 
 ## Build from source
+
+You need Rust from [rustup.rs](https://rustup.rs).
 
 ```sh
 cargo build --release
