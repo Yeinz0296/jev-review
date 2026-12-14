@@ -1,53 +1,98 @@
 # jev-review
 
-jev-review scores a draft article the way an editor would: headline, opening, clarity and whether a reader gets to the end. It also runs yes/no checks, such as "reads as AI-written" and "long stretch with no heading, image or code". The scoring is done by Jev, TypeSafe's System One model, in one cheap API call per run. It is a small Rust command-line tool.
+jev-review is a command-line tool that reviews a draft article before you publish it. You give it a Markdown file. It prints scores, yes/no checks and a short table for each section, the way an editor would mark up a draft.
 
-## Install
+The scoring comes from Jev, a hosted System One model from TypeSafe. Jev answers typed questions with probabilities. jev-review sends all its questions in one API call per run, so a typical review costs less than a tenth of a cent.
 
-You need a Rust toolchain ([rustup.rs](https://rustup.rs)).
-
-```sh
-cargo install --git https://github.com/Yeinz0296/jev-review
-```
-
-To build from source:
+Score one Markdown article now:
 
 ```sh
-cargo build --release
+jev-review article.md
 ```
 
-The binary ends up in `target/release/jev-review`. The default questions and targets come from `questions.json` at the root of the repo, which is embedded in the binary at build time. To change them without rebuilding, use `--config`.
+New here? Do the steps in "Start here". Most of the time goes to installing Rust and building the tool.
 
-## API key
+## What it does
 
-Get a key at [typesafe.ai](https://typesafe.ai). jev-review reads `JEV_API_KEY` from the environment. If it is not set, it looks for the nearest `.env` file, walking up from the current directory, and reads only the `JEV_API_KEY=` line. `.env.example` shows the format. Keep the key out of git.
+- Scores out of 10 for the headline, the opening, clarity and "would a reader finish it".
+- Yes/no checks, such as "reads as AI-written" and "long stretch with no heading, image or code".
+- A score for each section, so you can see where readers might stop.
+- Targets for each metric. The exit code tells you if the draft passed, so you can use it in a script.
 
-## Usage
+## Start here
+
+1. Install Rust from [rustup.rs](https://rustup.rs). You need it one time only.
+2. Install jev-review:
+
+   ```sh
+   cargo install --git https://github.com/Yeinz0296/jev-review
+   ```
+
+3. Get an API key at [typesafe.ai](https://typesafe.ai). Put it in a `.env` file:
+
+   ```sh
+   JEV_API_KEY=your-key-here
+   ```
+
+4. Run `jev-review article.md`.
+
+## Where the key comes from
+
+1. jev-review reads `JEV_API_KEY` from the environment.
+2. If that is empty, it finds the nearest `.env` file. It starts in the current folder and goes up one folder at a time.
+3. It reads only the `JEV_API_KEY=` line from that file.
+
+`.env.example` shows the format. Do not commit the key to git.
+
+## Common commands
 
 ```sh
 jev-review article.md                      # one call, scores, checks, per-section table
 jev-review article.md --runs 3             # three calls, mean and min-max per metric
-jev-review article.md --headline "Alt title one" --headline "Alt title two"
 jev-review --compare v1.md v2.md --runs 3  # one table, a column per file
+jev-review article.md --json
+jev-review article.md --no-targets         # scores only, always exit 0
+```
+
+## More options
+
+```sh
+jev-review article.md --headline "Alt title one" --headline "Alt title two"
 jev-review article.md --log notes.md --label "after cutting the intro"
 jev-review article.md --config examples/config.json
-jev-review article.md --no-targets         # scores only, always exit 0
-jev-review article.md --json
 jev-review article.md --title "Title" --subtitle "Deck"
 jev-review article.md --price 0.05         # USD per million input tokens, for the cost line
 ```
 
-Frontmatter (`title`, `subtitle`) is read from the top of the file. It handles quoted values, `[a, b]` lists and `- item` lists, and skips anything else. With no frontmatter title, the first `# ` heading becomes the title and is dropped from the body. `--title` and `--subtitle` override both.
+What each one does:
 
-`--log FILE` appends a Markdown block (`## label`, then the text output in a fenced block) and never rewrites the file. It works with a single file and with `--compare`.
+- `--headline` scores other titles. The tool scores the first 5 and ignores the rest.
+- `--log FILE` adds a Markdown block to the end of FILE. It never changes the old text. It works with `--compare` too.
+- `--config FILE.json` changes targets, scores and checks. See "Change the targets" below.
+- `--title` and `--subtitle` replace the title and subtitle from the file.
+- `--price` sets the price for the cost line.
 
-`--config FILE.json` can set `targets`, `scores` and `checks`. A target is a number ("at least") or `{"max": n}` ("at most"); `null` drops a built-in target. A score is `[label, instructions, [criteria...]]` and a check is `[label, instructions]`. `examples/config.json` has a stricter target set and one extra check.
+## How it finds the title
 
-Exit codes: 0 when the targets are met, 1 when any is missed, 2 for a usage, config or API error. With `--compare`, it exits 0 if at least one file meets every target, and 1 if none does.
+1. It reads `title` and `subtitle` from the frontmatter at the top of the file.
+2. No frontmatter title? The first `# ` heading becomes the title. The tool removes that heading from the body.
+3. `--title` and `--subtitle` replace both.
 
-### Example output
+Frontmatter can have quoted values, `[a, b]` lists and `- item` lists. The tool skips all other lines.
 
-This is an example, not a real article:
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | All targets met |
+| 1 | One or more targets missed |
+| 2 | Usage, config or API error |
+
+With `--compare`: 0 if one or more files meet every target. 1 if no file does.
+
+## Read the output
+
+The output below comes from a made-up article.
 
 ```text
 3 runs: mean (min-max)
@@ -75,28 +120,66 @@ run 3: input tokens 12,345 · about $0.0005 at $0.042 per million input tokens (
 total: input tokens 37,035 · about $0.0016 at $0.042 per million input tokens (output is free)
 ```
 
-The price in the cost line is as of December 2026. Check [docs.typesafe.ai/models](https://docs.typesafe.ai/models) for the current one, or pass `--price`.
+How to read it:
 
-## Questions and targets
+- Jev returns scores from 0 to 4. The tool shows them out of 10.
+- A check shows the probability of "yes" as a percentage.
+- The tool judges each target on the mean over all runs.
+- "Borderline" means the target falls inside the min-max range. That usually calls for a second look at the draft before any rewrite.
 
-Scores come back from Jev as 0 to 4 and are shown out of 10. Checks are the probability of "yes", shown as a percentage. Targets are judged on the mean over runs.
+The price in the cost line is from December 2026. Check [docs.typesafe.ai/models](https://docs.typesafe.ai/models) for the current price, or use `--price`.
 
-| Metric | Kind | Target |
-|---|---|---|
-| Headline | score | at least 7 |
-| Opening | score | at least 7 |
-| Clarity | score | at least 7 |
-| Read to the end | score | at least 7 |
-| Opening says what the reader gets | check | at least 70% |
-| Long stretch with no heading, image or code | check | at most 30% |
-| Ends with a clear point or next step | check | at least 70% |
-| Reads as AI-written | check | at most 60% |
+## Default targets
 
-Each section also gets three answers in the same call: would a reader keep reading through it (score), how clear it is (score), and whether it is a wall of plain paragraphs (check). The question wording is in `questions.json`.
+Scores:
 
-## Runs
+| Metric | Target |
+|---|---|
+| Headline | at least 7 |
+| Opening | at least 7 |
+| Clarity | at least 7 |
+| Read to the end | at least 7 |
 
-Jev scores move a few points between identical runs, so one number can sit on either side of a target by chance. `--runs N` calls Jev N times and reports the mean with the min-max spread. A metric is marked borderline when its target falls inside that range, which usually means the draft needs a second look more than a rewrite.
+Checks:
+
+| Metric | Target |
+|---|---|
+| Opening says what the reader gets | at least 70% |
+| Long stretch with no heading, image or code | at most 30% |
+| Ends with a clear point or next step | at least 70% |
+| Reads as AI-written | at most 60% |
+
+Each section also gets 3 answers in the same call:
+
+1. Would a reader keep reading? (score)
+2. How clear is it? (score)
+3. Is it a wall of plain paragraphs? (check)
+
+The question text is in `questions.json`.
+
+## Change the targets
+
+Use `--config FILE.json`. The file can set `targets`, `scores` and `checks`.
+
+- A target number means "at least".
+- `{"max": n}` means "at most".
+- `null` removes a built-in target.
+- A score is `[label, instructions, [criteria...]]`.
+- A check is `[label, instructions]`.
+
+`examples/config.json` has stricter targets and one extra check.
+
+## Why use --runs
+
+Jev scores change by a few points between identical runs. One run can fall on either side of a target by chance. `--runs N` calls Jev N times. The tool then shows the mean and the min-max range.
+
+## Build from source
+
+```sh
+cargo build --release
+```
+
+The binary is `target/release/jev-review`. The build puts `questions.json` inside the binary. To change the questions without a new build, use `--config`.
 
 ## Tests
 
@@ -108,7 +191,7 @@ The tests make no network calls.
 
 ## Background
 
-This is a port of the copy-review panel on my own site. The article [I hired an intern for my AI agents](https://hazrien.com/articles/jev-cutting-coding-agent-tokens) was written and scored with it. TypeSafe's docs are at [docs.typesafe.ai](https://docs.typesafe.ai).
+This tool is a port of the copy-review panel on my own site. I wrote and scored [I hired an intern for my AI agents](https://lakarteduh.com/article/jev-cutting-coding-agent-tokens/) with it. TypeSafe's docs are at [docs.typesafe.ai](https://docs.typesafe.ai).
 
 ## Licence
 
