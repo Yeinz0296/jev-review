@@ -66,9 +66,14 @@ pub fn image_spans(text: &str) -> Vec<(usize, usize, String, String)> {
         let after = start + 2 + close + 2;
         let Some(end) = text[after..].find(')').map(|i| after + i + 1) else { break };
         let alt = &rest[..close];
+        let inside = &text[after..end - 1];
+        if alt.contains('\n') || inside.contains('\n') {
+            from = start + 2; // not one image; a real one may start inside it
+            continue;
+        }
         // `src "title"`: the src is the first word.
-        let src = text[after..end - 1].split_whitespace().next().unwrap_or("");
-        if !src.is_empty() && !alt.contains('\n') {
+        let src = inside.split_whitespace().next().unwrap_or("");
+        if !src.is_empty() {
             spans.push((start, end, alt.trim().to_string(), src.to_string()));
         }
         from = end;
@@ -106,20 +111,72 @@ fn html_attr(tag: &str, name: &str) -> Option<String> {
     None
 }
 
+/// Byte ranges of `text` outside code fences. Fence lines are in no range.
+fn prose_ranges(text: &str) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut fenced = false;
+    let (mut start, mut pos) = (0, 0);
+    for line in text.split('\n') {
+        let end = pos + line.len();
+        if fence_line(line) {
+            if !fenced && pos > start {
+                ranges.push((start, pos));
+            }
+            fenced = !fenced;
+            start = (end + 1).min(text.len());
+        }
+        pos = end + 1;
+    }
+    if !fenced && start < text.len() {
+        ranges.push((start, text.len()));
+    }
+    ranges
+}
+
+/// `image_spans` of the whole text, outside code fences, with offsets into `text`.
+fn prose_spans(text: &str) -> Vec<(usize, usize, String, String)> {
+    prose_ranges(text)
+        .into_iter()
+        .flat_map(|(a, b)| image_spans(&text[a..b]).into_iter().map(move |(s, e, alt, src)| (a + s, a + e, alt, src)))
+        .collect()
+}
+
 /// `![alt](src)` and `<img>` images in Markdown text, outside code fences, in order.
 pub fn find_images(text: &str) -> Vec<(String, String)> {
-    let mut found = Vec::new();
-    let mut fenced = false;
-    for line in text.split('\n') {
-        if fence_line(line) {
-            fenced = !fenced;
+    prose_spans(text).into_iter().map(|(_, _, alt, src)| (alt, src)).collect()
+}
+
+/// Puts a reference right after the first image of each src, outside code fences, so Jev
+/// sees each image where the reader does. Returns the marked body and one reference per
+/// src, or None for a src with no image. A reference never occurs in `taken`.
+pub fn mark(body: &str, srcs: &[&str], taken: &str) -> (String, Vec<Option<String>>) {
+    let spans = prose_spans(body);
+    let mut inserts: Vec<(usize, String)> = Vec::new();
+    let mut refs = Vec::new();
+    for (i, src) in srcs.iter().enumerate() {
+        let Some(span) = spans.iter().find(|s| s.3 == *src) else {
+            refs.push(None);
             continue;
+        };
+        // two digits, so no reference is the start of another
+        let mut reference = format!("jevimg-{:02}", i + 1);
+        while taken.contains(&reference) || body.contains(&reference) {
+            reference.push_str("-x");
         }
-        if !fenced {
-            found.extend(image_spans(line).into_iter().map(|(_, _, alt, src)| (alt, src)));
-        }
+        inserts.push((span.1, reference.clone()));
+        refs.push(Some(reference));
     }
-    found
+    inserts.sort_by_key(|(at, _)| *at);
+    let mut marked = String::with_capacity(body.len() + inserts.len() * 12);
+    let mut from = 0;
+    for (at, reference) in inserts {
+        marked.push_str(&body[from..at]);
+        marked.push(' ');
+        marked.push_str(&reference);
+        from = at;
+    }
+    marked.push_str(&body[from..]);
+    (marked, refs)
 }
 
 /// Format and size in pixels, read from the file header.
@@ -372,6 +429,27 @@ pub mod tests {
             ]
         );
         assert!(find_images("a [link](x.png) and !not an image").is_empty());
+    }
+
+    #[test]
+    fn finds_multi_line_img_tags_and_skips_broken_markdown() {
+        let text = "<img\n  src=\"a.png\"\n  alt=\"A\">\n![broken\n![ok](b.png)";
+        assert_eq!(find_images(text), vec![("A".to_string(), "a.png".to_string()), ("ok".to_string(), "b.png".to_string())]);
+    }
+
+    #[test]
+    fn mark_skips_code_fences_and_names_references_in_order() {
+        let body = "```\n![](a.png)\n```\nText ![A](a.png) end\n\n<img src=\"b.png\">";
+        let (marked, refs) = mark(body, &["b.png", "a.png", "gone.png"], "");
+        assert_eq!(refs, vec![Some("jevimg-01".to_string()), Some("jevimg-02".to_string()), None]);
+        assert_eq!(marked, "```\n![](a.png)\n```\nText ![A](a.png) jevimg-02 end\n\n<img src=\"b.png\"> jevimg-01");
+    }
+
+    #[test]
+    fn mark_avoids_references_already_in_the_text() {
+        let (marked, refs) = mark("jevimg-01 ![](a.png)", &["a.png"], "title jevimg-01-x");
+        assert_eq!(refs, vec![Some("jevimg-01-x-x".to_string())]);
+        assert_eq!(marked, "jevimg-01 ![](a.png) jevimg-01-x-x");
     }
 
     #[test]

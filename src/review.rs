@@ -1,7 +1,7 @@
 //! Building the questions, reading the answers, and aggregating runs.
 
 use crate::article::split_sections;
-use crate::images::{base64, Prepared};
+use crate::images::{base64, mark, Prepared};
 use crate::items::{self, Item, ItemKind};
 use crate::http::{post_jev, Http};
 use crate::questions::{err, Ordered, Questions, ReviewError, MODEL};
@@ -53,18 +53,6 @@ fn strings(v: &[String]) -> Value {
     Value::Array(v.iter().map(|s| Value::String(s.clone())).collect())
 }
 
-/// `text` with ` reference` after the first image whose src is `src`, or None if there is none.
-fn inline_image(text: &str, src: &str, reference: &str) -> Option<String> {
-    let (_, end, _, _) = crate::images::image_spans(text).into_iter().find(|s| s.3 == src)?;
-    Some(format!("{} {reference}{}", &text[..end], &text[end..]))
-}
-
-/// A reference string that cannot occur in the article by accident.
-fn image_reference(i: usize) -> String {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    format!("jevimg-{:x}{:x}-{i}", std::process::id(), nanos)
-}
-
 pub fn build_questions(
     title: &str,
     deck: &str,
@@ -73,27 +61,29 @@ pub fn build_questions(
     q: &Questions,
     images: &[Prepared],
 ) -> Built {
-    let (mut intro, mut sections) = split_sections(body);
+    // Each image's reference goes right after the image, once, so Jev sees it where the
+    // reader does and the image is sent once.
+    let srcs: Vec<&str> = images.iter().map(|img| img.src.as_str()).collect();
+    let taken = format!("{title}\n{deck}\n{}", headlines.join("\n"));
+    let (marked, references) = mark(body, &srcs, &taken);
+    let (intro, sections) = split_sections(&marked);
     let sids: Vec<String> = (1..=sections.len()).map(|i| format!("s{i}")).collect();
     let hids: Vec<String> = (1..=headlines.len()).map(|i| format!("h{i}")).collect();
 
-    // Each image goes right after its Markdown line, so Jev sees it where the reader does.
-    // Its reference appears only there, so the image is sent once.
     let mut image_items = Vec::new();
     let mut assets = Map::new();
     let mut image_state = Map::new();
-    for (n, img) in images.iter().enumerate() {
-        let iid = format!("i{}", n + 1);
-        let reference = image_reference(n + 1);
-        let place = if let Some(t) = inline_image(&intro, &img.src, &reference) {
-            intro = t;
+    for (img, reference) in images.iter().zip(references) {
+        let Some(reference) = reference else { continue }; // not in the text; main warns
+        let place = if intro.contains(&reference) {
             "`article.intro`".to_string()
-        } else if let Some((sid, s)) = sids.iter().zip(sections.iter_mut()).find(|(_, s)| inline_image(&s.text, &img.src, &reference).is_some()) {
-            s.text = inline_image(&s.text, &img.src, &reference).unwrap_or_default();
-            format!("`article.sections.{sid}`")
         } else {
-            continue; // not in the text Jev sees (e.g. past the last section); an unreferenced asset is a 400
+            match sids.iter().zip(&sections).find(|(_, s)| s.text.contains(&reference) || s.heading.contains(&reference)) {
+                Some((sid, _)) => format!("`article.sections.{sid}`"),
+                None => continue,
+            }
         };
+        let iid = format!("i{}", image_items.len() + 1);
         image_state.insert(iid.clone(), json!({"src": img.src, "alt": img.alt}));
         assets.insert(reference, json!({"type": "image", "format": img.format.wire_name(), "data_base64": base64(&img.data)}));
         image_items.push(Item::new("image", &iid, &img.src).with("alt", &img.alt).at(&place));
@@ -408,6 +398,16 @@ pub mod tests {
         let plain = review(&fake, "key", &article, &[], 1, &q, &[]).unwrap();
         assert!(plain.items.iter().all(|it| it.kind != "image"));
         assert!(fake.headers.borrow()[2].is_empty(), "no images, no header");
+    }
+
+    #[test]
+    fn images_in_code_blocks_do_not_take_the_reference() {
+        let q = Questions::defaults();
+        let body = "Intro\n\n```md\n![](chart.png)\n```\n\n## One\n\nx\n\n## Two\n\n![A chart](chart.png)";
+        let b = build_questions("T", "S", body, &[], &q, &[photo("chart.png", "A chart")]);
+        assert_eq!(b.state["article"]["intro"], "Intro\n\n```md\n![](chart.png)\n```");
+        assert_eq!(b.state["article"]["sections"]["s2"]["text"], "![A chart](chart.png) jevimg-01");
+        assert!(b.questions["image_fits_i1"]["instructions"].as_str().unwrap().contains("`article.sections.s2`"));
     }
 
     #[test]

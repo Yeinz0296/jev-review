@@ -122,7 +122,13 @@ fn run(
             }
             imgs = ok;
         }
-        results.push(review::review(http, &key, article, &headlines, args.runs as usize, &q, &imgs)?);
+        let result = review::review(http, &key, article, &headlines, args.runs as usize, &q, &imgs)?;
+        for img in &imgs {
+            if !result.items.iter().any(|it| it.kind == "image" && it.name == img.src) {
+                eprintln!("jev-review: {f}: not placed {}: not found outside code blocks", img.src);
+            }
+        }
+        results.push(result);
     }
 
     let mut names: Vec<String> = files.iter().map(|f| basename(f)).collect();
