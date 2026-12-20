@@ -1,7 +1,13 @@
 //! Reading Markdown and PDF resumes, optional PDF page rendering, and building Jev resume reviews.
 
 use crate::article::{fence_line, parse_frontmatter, Section};
+use crate::images::{normalize, Prepared};
 use crate::questions::{err, ReviewError, MAX_SECTIONS};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub const MAX_LAYOUT_PAGES: usize = 3;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Resume {
@@ -161,6 +167,80 @@ pub fn read_jd(path: &str) -> Result<String, ReviewError> {
     Ok(trimmed)
 }
 
+fn page_number(path: &Path) -> Option<u32> {
+    let name = path.file_name()?.to_str()?;
+    let stem = name.strip_prefix("page-")?.strip_suffix(".png")?;
+    stem.parse().ok()
+}
+
+pub fn collect_rendered_pages(dir: &Path) -> Result<(Vec<Prepared>, Vec<String>), ReviewError> {
+    let mut entries: Vec<(u32, PathBuf)> = std::fs::read_dir(dir)
+        .map_err(|e| ReviewError(format!("reading rendered pages: {e}")))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter_map(|p| page_number(&p).map(|n| (n, p)))
+        .collect();
+    entries.sort_by_key(|(n, _)| *n);
+    if entries.is_empty() {
+        return err("pdftoppm produced no page images");
+    }
+    let mut pages = Vec::new();
+    let mut warnings = Vec::new();
+    for (num, path) in entries {
+        let label = format!("page {num}");
+        let bytes = std::fs::read(&path).map_err(|e| ReviewError(format!("{label}: {e}")))?;
+        match normalize(&bytes) {
+            Ok((format, data, note)) => {
+                if let Some(note) = note {
+                    let verb = if note.starts_with("converted") { "converted" } else { "resized" };
+                    warnings.push(format!("{verb} {label}: {}", note.trim_start_matches(verb).trim_start()));
+                }
+                pages.push(Prepared { src: label, alt: String::new(), format, data });
+            }
+            Err(why) => warnings.push(format!("skipped {label}: {why}")),
+        }
+    }
+    if pages.is_empty() {
+        return err("no rendered PDF pages fit Jev's image limits");
+    }
+    Ok((pages, warnings))
+}
+
+fn layout_temp_dir() -> Result<PathBuf, ReviewError> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("jev-review-layout-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| ReviewError(format!("creating temp dir: {e}")))?;
+    Ok(dir)
+}
+
+/// Render up to `max_pages` pages of a PDF as PNGs using `cmd` (typically `pdftoppm`).
+pub fn render_pdf_pages_with(cmd: &str, path: &str, max_pages: usize) -> Result<(Vec<Prepared>, Vec<String>), ReviewError> {
+    let dir = layout_temp_dir()?;
+    let prefix = dir.join("page");
+    let out = Command::new(cmd)
+        .args(["-png", "-r", "150", "-f", "1", "-l", &max_pages.to_string(), path])
+        .arg(&prefix)
+        .output();
+    let result = match out {
+        Ok(o) if o.status.success() => collect_rendered_pages(&dir),
+        Ok(o) => {
+            let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            err(format!("{cmd} failed on {path}: {}", if stderr.is_empty() { "unknown error" } else { &stderr }))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => err(format!(
+            "{cmd} not found; install poppler-utils (Linux) or poppler (macOS/Windows) to use --layout"
+        )),
+        Err(e) => err(format!("running {cmd}: {e}")),
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+pub fn render_pdf_pages(path: &str, max_pages: usize) -> Result<(Vec<Prepared>, Vec<String>), ReviewError> {
+    render_pdf_pages_with("pdftoppm", path, max_pages)
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -252,6 +332,52 @@ pub mod tests {
         std::fs::write(&empty, "   \n  ").unwrap();
         assert!(read_jd(ok.to_str().unwrap()).unwrap().contains("Node.js"));
         assert!(read_jd(empty.to_str().unwrap()).is_err());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn missing_pdftoppm_returns_clear_install_error() {
+        let d = crate::env::tests::temp_dir("resume-no-pdftoppm");
+        let p = d.join("cv.pdf");
+        std::fs::write(&p, minimal_pdf(&["HAZRIEN"])).unwrap();
+        let err = render_pdf_pages_with("jev-review-no-such-pdftoppm", p.to_str().unwrap(), MAX_LAYOUT_PAGES).unwrap_err();
+        assert!(err.0.contains("pdftoppm"), "{}", err.0);
+        assert!(err.0.to_ascii_lowercase().contains("poppler"), "{}", err.0);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn collects_and_normalizes_rendered_pages_in_numeric_order() {
+        let d = crate::env::tests::temp_dir("resume-pages-collect");
+        let png_big = {
+            let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(1800, 1200, image::Rgb([255, 255, 255])));
+            let mut out = Vec::new();
+            img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+            out
+        };
+        std::fs::write(d.join("page-2.png"), &png_big).unwrap();
+        std::fs::write(d.join("page-1.png"), &png_big).unwrap();
+        let (pages, warnings) = collect_rendered_pages(&d).unwrap();
+        assert_eq!(pages.len(), 2);
+        assert_eq!(pages[0].src, "page 1");
+        assert_eq!(pages[1].src, "page 2");
+        assert_eq!(crate::images::dimensions(&pages[0].data), Some((crate::images::Format::Png, 1568, 1045)));
+        assert_eq!(warnings.len(), 2);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn render_pdf_pages_renders_minimal_pdf_when_pdftoppm_exists() {
+        if std::process::Command::new("pdftoppm").arg("-v").output().is_err() {
+            return;
+        }
+        let d = crate::env::tests::temp_dir("resume-pdftoppm-live");
+        let p = d.join("cv.pdf");
+        std::fs::write(&p, minimal_pdf(&["HAZRIEN", "PROFILE", "Built backend APIs"])).unwrap();
+        let (pages, _) = render_pdf_pages(p.to_str().unwrap(), MAX_LAYOUT_PAGES).unwrap();
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].src, "page 1");
+        assert!(crate::images::check(&pages[0].data).is_ok());
         std::fs::remove_dir_all(d).unwrap();
     }
 }
