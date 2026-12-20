@@ -1,16 +1,9 @@
-# LinkedIn Profile Update - Hazrien Nazman
+# HAZRIEN BIN NAZMAN
+Technical Product Manager & Full-Lifecycle IoT Engineer | ESP32 Firmware (ESP-IDF), KiCad PCB, Node.js, MongoDB, MQTT & Payments
 
-Copy and paste each section below into your LinkedIn profile.
+hello@hazrien.com | Selangor, Malaysia | https://hazrien.com/ | https://lakarteduh.com/ | https://www.linkedin.com/in/hazrien-nazman-a477b6141/
 
----
-
-## Headline (158 characters)
-
-Technical Product Manager & Full-Lifecycle IoT Engineer | ESP32 Firmware (ESP-IDF), KiCad PCB, Node.js, MongoDB, MQTT & Payments | Self-Hosted AI Lab & Homelab
-
----
-
-## About / Summary
+## Profile
 
 I build connected products end to end, from KiCad PCBs and ESP32 firmware (ESP-IDF, C) to Node.js backends, MQTT brokers, and payment gateways.
 
@@ -20,17 +13,9 @@ For Payrallel, I integrated UQPAY, Coins.ph, and Safaricom payment gateways. The
 
 Outside work, I run a two-node Proxmox homelab over Tailscale and build custom hardware like an ESP32-P4 desk companion. I also maintain a sandboxed local AI lab with Playwright MCP, Herdr multi-agent workflows, and Jev decision-model routing.
 
-Core stack: Node.js, Express, MongoDB, Docker, MQTT/EMQX, Python, Rust, Tauri, Svelte, React, Next.js, ESP-IDF, C/C++, FreeRTOS, KiCad, RS232, Linux, Proxmox, Tailscale, Claude Code, MCP.
-Portfolio: https://hazrien.com
-Email: hello@hazrien.com
-
----
-
 ## Experience
 
-### T05 Technologies Sdn Bhd
-
-#### Product Manager and IoT/Backend Developer
+### Product Manager and IoT/Backend Developer | T05 Technologies Sdn Bhd
 January 2025 - Present | Petaling Jaya / Kelana Jaya, Selangor, Malaysia
 
 - Own the Nebula IoT Management System (NIoTMS), managing 300+ unattended machines for 20+ clients.
@@ -43,7 +28,7 @@ January 2025 - Present | Petaling Jaya / Kelana Jaya, Selangor, Malaysia
 - Led backend development for MARS (voucher and points redemption) and the T05 Helmet Washer.
 - Work directly with clients, merchants, management, and hardware suppliers on MVP scoping, Gantt planning, Basecamp sprints, and Notion specs.
 
-#### IoT Developer and Node.js Backend Engineer
+### IoT Developer and Node.js Backend Engineer | T05 Technologies Sdn Bhd
 February 2023 - December 2024 | Petaling Jaya / Kelana Jaya, Selangor, Malaysia
 
 - Led NIoTMS from concept to launch over 6 months of R&D, defining the MVP for authentication, merchant management, device initialization, and remote credit over MQTT.
@@ -54,123 +39,40 @@ February 2023 - December 2024 | Petaling Jaya / Kelana Jaya, Selangor, Malaysia
 - Built the backend and developer portal for the 1SEA super app (Node.js, MongoDB, Android, iOS), including JWT/OAuth authentication and data-protection controls.
 - Resolved 95% of production support issues for deployed IoT products within 24 hours.
 
----
-
-### Gadang Works Sdn. Bhd (Freelance / Contract)
-
-#### IoT Firmware Consultant
+### IoT Firmware Consultant | Gadang Works Sdn. Bhd (Freelance / Contract)
 November 2024 - February 2025
 
 - Consulted on ESP32 (ESP-IDF) firmware for an indoor air quality monitor.
 - Integrated a 5-sensor array measuring CO2, temperature, humidity, PM2.5, and formaldehyde (HCHO).
 - Built the alerting and logging pipeline using Node-RED, a Telegram bot for alerts, and Google Sheets.
 
----
-
-### SM Sains Kuala Selangor (Volunteer / Mentorship)
-
-#### IoT Project Mentor
+### IoT Project Mentor | SM Sains Kuala Selangor (Volunteer)
 January 2023 - November 2023
 
 - Mentored 5 students building FLORIMS, an ESP32 flash flood and rainfall monitor with Telegram alerts.
 - Guided development with Arduino IDE, Node-RED, and Telegram bot integration.
 - The team won a Silver Medal at IPITEx 2024 (Thailand Inventors' Day) against undergraduate, master's, and PhD entrants.
 
----
-
-### Myinvent Technologies Sdn Bhd
-
-#### IoT Trainer
+### IoT Trainer | Myinvent Technologies Sdn Bhd
 September 2022 - January 2023 | Shah Alam, Selangor, Malaysia
 
 - Designed and delivered hands-on IoT courses for 100+ students.
 - Created course slides, lab exercises, and assessments that increased training completion rates by 20%.
 - Mentored 50+ students during and after classes, achieving a 90% satisfaction rate in post-course surveys.
 
-#### Technical IoT Developer
+### Technical IoT Developer | Myinvent Technologies Sdn Bhd
 September 2021 - August 2022 | Shah Alam, Selangor, Malaysia
 
 - Built custom IoT prototypes and worked directly with clients on requirements, increasing client satisfaction by 25%.
 - Built Python and Node.js backends and dashboard UIs for real-time sensor visualization.
 
----
-
-### Freelance
-
-#### Laptop and Phone Consultant
-January 2014 - January 2025 | Malaysia
-
-- Advised clients on choosing laptops and smartphones that fit their budgets and project needs.
-- Diagnosed and resolved daily laptop and smartphone issues, focusing on software troubleshooting.
-
----
-
-### Realme Malaysia
-
-#### Technical Support Engineer
+### Technical Support Engineer | Realme Malaysia
 October 2020 - September 2021 | Kuala Terengganu, Terengganu, Malaysia
 
 - Diagnosed hardware and software faults on Realme smartphones and IoT products.
-- Repaired Realme phones and IoT devices under warranty.
-- Logged repair work and warranty service records accurately.
+- Repaired Realme phones and IoT devices under warranty and maintained service records.
 
----
-
-### Sol Power Engineering (SPE)
-
-#### Team Supervisor
-July 2020 - September 2020 | Pekan, Pahang, Malaysia
-
-- Coordinated daily schedules between team members and management so jobs finished on time.
-- Tracked team output and reported job progress to management.
-- Directed and guided team members on site as needed.
-
----
-
-### 7-Eleven Malaysia
-
-#### Store Associate
-July 2018 - February 2020 | Shah Alam, Selangor, Malaysia
-
-- Assisted store customers with purchases and answered product questions.
-- Processed cash register sales, restocked shelves, and kept the store clean and organized.
-
----
-
-### Propel Network Sdn Bhd
-
-#### In-Building Coverage Intern
-July 2019 - August 2019 | Shah Alam, Selangor, Malaysia
-
-- Worked with the In-Building Coverage (IBC) team and ran RF drive tests on site.
-- Followed contractor SOPs from telco work orders through final acceptance.
-- Prepared job proposals and post-installation completion reports.
-
----
-
-### Lenovo
-
-#### Sales Promoter
-October 2016 - July 2017 | Kota Bharu, Kelantan, Malaysia
-
-- Sold 1,200 Lenovo laptops across retail and promotional events.
-- Tracked sales transactions, inventory levels, and current product specifications.
-- Reported customer interest, common questions, and unit sales after events.
-
----
-
-### Monaliza & Mastura Enterprise Sdn. Bhd
-
-#### Technician Intern (Asus Service Center)
-April 2016 - June 2016 | Kota Bharu, Kelantan, Malaysia
-
-- Serviced Asus laptops, smartphones, and tablets at the Asus service center.
-- Repaired Canon and Brother printers in-house and Ricoh printers on site.
-- Diagnosed and fixed common hardware and software faults across laptops and printers.
-
----
-
-## Featured / Projects Section
+## Projects
 
 ### Nebula IoT Management System (NIoTMS) | https://nebula.payrallel.io/
 April 2023 - Present
@@ -194,7 +96,7 @@ Open-source desktop API client built with Rust, Tauri, and Svelte. Stores API co
 
 ### jev-review | https://github.com/Yeinz0296/jev-review
 2026
-Open-source editorial review tool built in Python and Rust. Uses TypeSafe Jev decision models to score draft articles and return structured probability assessments.
+Open-source editorial and resume review CLI built in Rust. Uses TypeSafe Jev decision models to score drafts and return structured probability assessments.
 
 ### ESP32-P4 Desk Companion
 May 2026
@@ -204,26 +106,13 @@ Dual-chip desk device using an ESP32-P4 for display and logic and an ESP32-C6 fo
 2024 - Present
 Two-node Proxmox cluster on mini PCs linked over Tailscale VPN running Jellyfin, Home Assistant, OpenMediaVault (NAS), and Nextcloud.
 
----
+## Skills
 
-## Top Skills (Recommended LinkedIn Order)
+- **Backend & Web:** Node.js, Express, MongoDB, REST APIs, Payment Gateways, Python, Rust, Tauri, Svelte, React, Next.js
+- **Embedded & IoT:** ESP-IDF, ESP32, C/C++, FreeRTOS, KiCad PCB Design, MQTT, EMQX, RS232, Over-the-Air (OTA) Updates
+- **Infrastructure & AI:** Docker, Linux, DigitalOcean, Proxmox, Tailscale, Model Context Protocol (MCP), Claude Code, n8n
 
-1. Node.js
-2. ESP-IDF
-3. Embedded Systems
-4. MQTT
-5. Product Management
-6. MongoDB
-7. Docker
-8. PCB Design (KiCad)
-9. Payment Gateways
-10. Linux
-11. Over-the-Air (OTA) Updates
-12. Model Context Protocol (MCP)
-
----
-
-## Certifications (Keep Active)
+## Certifications
 
 - Claude Academy: Claude Code 101
 - Claude Academy: AI Capabilities and Limitations
@@ -233,8 +122,6 @@ Two-node Proxmox cluster on mini PCs linked over Tailscale VPN running Jellyfin,
 - MyReskills IoT Program: Agriculture and Farming Industrial Revolution (I.R 4.0)
 - Network Security and Database Vulnerabilities (IBM, Oct 2020)
 - AI Aware Badge - AI untuk Rakyat
-
----
 
 ## Publications
 

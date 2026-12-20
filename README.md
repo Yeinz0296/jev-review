@@ -236,7 +236,7 @@ A miss names the item, such as `Section is a wall of text, Setup: 80 (target <= 
 Score a Markdown or PDF resume standalone, or compare it against a job description:
 
 ```sh
-jev-review resume cv.md
+jev-review resume examples/resume.md
 jev-review resume cv.pdf
 jev-review resume cv.pdf --jd job.txt --role "Backend Engineer"
 jev-review resume cv.pdf --layout              # render up to 3 PDF pages via pdftoppm and score layout
@@ -263,7 +263,7 @@ You need Rust from [rustup.rs](https://rustup.rs).
 cargo build --release
 ```
 
-The binary is `target/release/jev-review`. The build puts `questions.json` inside the binary. To change the questions without a new build, use `--config`.
+The binary is `target/release/jev-review`. The build puts `questions.json` and `resume_questions.json` inside the binary. To change the questions without a new build, use `--config`.
 
 ## Tests
 
@@ -276,6 +276,18 @@ The tests make no network calls.
 ## Background
 
 This tool is a port of the copy-review panel on my own site. I wrote and scored [I hired an intern for my AI agents](https://lakarteduh.com/article/jev-cutting-coding-agent-tokens/) with it. TypeSafe's docs are at [docs.typesafe.ai](https://docs.typesafe.ai).
+
+Built by Hazrien Nazman: [hazrien.com](https://hazrien.com/) · [lakarteduh.com](https://lakarteduh.com/) · [LinkedIn](https://www.linkedin.com/in/hazrien-nazman-a477b6141/).
+
+## Support this project
+
+If `jev-review` saves you time or tokens, you can support my open-source projects here:
+
+- [Buy Me a Coffee](https://buymeacoffee.com/blokd68)
+
+| DuitNow QR | Touch 'n Go eWallet |
+|---|---|
+| <img src="https://demo.hazrien.com/pay/duitnow.jpg" alt="DuitNow QR" width="220"> | <img src="https://demo.hazrien.com/pay/tng.jpg" alt="Touch 'n Go eWallet QR" width="220"> |
 
 ## Licence
 
