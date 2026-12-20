@@ -1,8 +1,12 @@
 //! Reading Markdown and PDF resumes, optional PDF page rendering, and building Jev resume reviews.
 
 use crate::article::{fence_line, parse_frontmatter, Section};
-use crate::images::{normalize, Prepared};
-use crate::questions::{err, ReviewError, MAX_SECTIONS};
+use crate::http::{post_jev, Http};
+use crate::images::{base64, normalize, Prepared};
+use crate::items::{self, Item};
+use crate::questions::{err, Questions, ReviewError, MAX_SECTIONS, MODEL};
+use crate::review::{aggregate, parse_run, Built, Reviewed};
+use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -241,6 +245,143 @@ pub fn render_pdf_pages(path: &str, max_pages: usize) -> Result<(Vec<Prepared>, 
     render_pdf_pages_with("pdftoppm", path, max_pages)
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct JobTarget {
+    pub role: Option<String>,
+    pub jd: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ResumeOptions {
+    pub runs: usize,
+    pub job: Option<JobTarget>,
+    pub layout: bool,
+}
+
+fn strings(v: &[String]) -> Value {
+    Value::Array(v.iter().map(|s| Value::String(s.clone())).collect())
+}
+
+pub fn build_resume_questions(
+    resume: &Resume,
+    job: Option<&JobTarget>,
+    q: &Questions,
+    pages: &[Prepared],
+) -> Built {
+    let sids: Vec<String> = (1..=resume.sections.len()).map(|i| format!("s{i}")).collect();
+    let mut section_state = Map::new();
+    for (sid, s) in sids.iter().zip(&resume.sections) {
+        section_state.insert(sid.clone(), json!({"heading": s.heading, "text": s.text}));
+    }
+
+    let taken = format!(
+        "{}\n{}\n{}",
+        resume.body,
+        job.and_then(|j| j.role.as_deref()).unwrap_or(""),
+        job.and_then(|j| j.jd.as_deref()).unwrap_or("")
+    );
+
+    let mut assets = Map::new();
+    let mut page_state = Map::new();
+    let mut page_items = Vec::new();
+    for (idx, page) in pages.iter().enumerate() {
+        let pid = format!("p{}", idx + 1);
+        let mut reference = format!("jevpage-{:02}", idx + 1);
+        while taken.contains(&reference) || assets.contains_key(&reference) {
+            reference.push_str("-x");
+        }
+        page_state.insert(pid.clone(), json!({"page": page.src, "image": reference}));
+        assets.insert(
+            reference,
+            json!({"type": "image", "format": page.format.wire_name(), "data_base64": base64(&page.data)}),
+        );
+        page_items.push(Item::new("page", &pid, &page.src).at(&format!("`resume.pages.{pid}.image`")));
+    }
+
+    let mut resume_obj = Map::new();
+    resume_obj.insert("header".into(), json!(resume.header));
+    resume_obj.insert("sections".into(), Value::Object(section_state));
+    if resume.sections.is_empty() {
+        resume_obj.insert("text".into(), json!(resume.body));
+    }
+    if !page_state.is_empty() {
+        resume_obj.insert("pages".into(), Value::Object(page_state));
+    }
+
+    let mut state = Map::new();
+    state.insert("resume".into(), Value::Object(resume_obj));
+    if let Some(target) = job {
+        let mut job_obj = Map::new();
+        if let Some(role) = &target.role {
+            job_obj.insert("role".into(), json!(role));
+        }
+        if let Some(jd) = &target.jd {
+            job_obj.insert("description".into(), json!(jd));
+        }
+        if !job_obj.is_empty() {
+            state.insert("job".into(), Value::Object(job_obj));
+        }
+    }
+
+    let mut qs = Map::new();
+    for (k, s) in &q.scores {
+        qs.insert(k.clone(), json!({"type": "score", "instructions": s.instructions, "criteria": strings(&s.criteria)}));
+    }
+    for (k, c) in &q.checks {
+        qs.insert(k.clone(), json!({"type": "noul", "instructions": c.instructions}));
+    }
+
+    let mut items: Vec<Item> = sids
+        .iter()
+        .zip(&resume.sections)
+        .map(|(sid, s)| Item::new("section", sid, &s.heading))
+        .collect();
+    items.extend(page_items);
+    qs.extend(items::ask(&items, q));
+
+    Built { state: Value::Object(state), questions: qs, items, assets }
+}
+
+/// Score one resume (Markdown or PDF), optionally comparing with a job target and/or visual PDF layout.
+pub fn review_resume(
+    http: &dyn Http,
+    api_key: &str,
+    resume: &Resume,
+    path: &str,
+    opts: &ResumeOptions,
+    q: &Questions,
+) -> Result<Reviewed, ReviewError> {
+    let mut warnings = Vec::new();
+    let pages = if opts.layout {
+        if !resume.is_pdf {
+            return err(format!("{path}: --layout requires a PDF resume"));
+        }
+        let (rendered, notes) = render_pdf_pages(path, MAX_LAYOUT_PAGES)?;
+        warnings.extend(notes);
+        rendered
+    } else {
+        Vec::new()
+    };
+
+    let built = build_resume_questions(resume, opts.job.as_ref(), q, &pages);
+    let mut payload = json!({"model": MODEL, "state": built.state, "questions": built.questions});
+    let mut headers: Vec<(&str, &str)> = Vec::new();
+    if !built.assets.is_empty() {
+        payload["assets"] = Value::Object(built.assets.clone());
+        headers.push(("TypeSafe-Danger-Zone-Images", "true"));
+    }
+
+    let mut parsed = Vec::new();
+    for i in 0..opts.runs {
+        if opts.runs > 1 {
+            eprintln!("jev-review: run {}/{}", i + 1, opts.runs);
+        }
+        let res = post_jev(http, api_key, &payload, &headers)?;
+        parsed.push(parse_run(&res, &built, q)?);
+    }
+    Ok(Reviewed { result: aggregate(&parsed, &built, q), warnings })
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -378,6 +519,125 @@ pub mod tests {
         assert_eq!(pages.len(), 1);
         assert_eq!(pages[0].src, "page 1");
         assert!(crate::images::check(&pages[0].data).is_ok());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn builds_standalone_resume_questions_and_sections() {
+        let r = parse_resume_text("# HAZRIEN\n\n## PROFILE\nBuilt APIs.\n\n## SKILLS\nRust, Node.js", false);
+        let q = crate::questions::Questions::resume_defaults(false);
+        let b = build_resume_questions(&r, None, &q, &[]);
+        assert_eq!(b.state["resume"]["header"], "# HAZRIEN");
+        assert_eq!(b.state["resume"]["sections"]["s1"]["heading"], "PROFILE");
+        assert!(b.state.get("job").is_none());
+        assert!(b.questions.contains_key("scan"));
+        assert!(b.questions.contains_key("section_impact_s1"));
+        assert!(b.questions.contains_key("section_clarity_s1"));
+        assert!(b.questions.contains_key("section_dense_s1"));
+        assert!(!b.questions.contains_key("jd_fit"));
+    }
+
+    #[test]
+    fn builds_jd_resume_questions_when_job_provided() {
+        let r = parse_resume_text("# HAZRIEN\n\n## PROFILE\nBuilt APIs.", false);
+        let q = crate::questions::Questions::resume_defaults(true);
+        let job = JobTarget { role: Some("Backend Engineer".into()), jd: Some("Node.js and MongoDB".into()) };
+        let b = build_resume_questions(&r, Some(&job), &q, &[]);
+        assert_eq!(b.state["job"]["role"], "Backend Engineer");
+        assert_eq!(b.state["job"]["description"], "Node.js and MongoDB");
+        assert!(b.questions.contains_key("jd_fit"));
+        assert!(b.questions.contains_key("ats"));
+        assert!(b.questions.contains_key("missing_req"));
+        assert!(b.questions.contains_key("summary_fit"));
+    }
+
+    #[test]
+    fn builds_page_layout_assets_and_questions() {
+        let r = parse_resume_text("HAZRIEN\nPROFILE\nBuilt APIs.", true);
+        let q = crate::questions::Questions::resume_defaults(false);
+        let pages = vec![
+            Prepared { src: "page 1".into(), alt: String::new(), format: crate::images::Format::Png, data: crate::images::tests::png(800, 1100) },
+            Prepared { src: "page 2".into(), alt: String::new(), format: crate::images::Format::Png, data: crate::images::tests::png(800, 1100) },
+        ];
+        let b = build_resume_questions(&r, None, &q, &pages);
+        assert_eq!(b.assets.len(), 2);
+        let all = serde_json::to_string(&serde_json::json!({"s": b.state, "q": b.questions})).unwrap();
+        for reference in b.assets.keys() {
+            assert_eq!(all.matches(reference.as_str()).count(), 1, "{reference}");
+        }
+        assert!(b.questions.contains_key("page_layout_p1"));
+        assert!(b.questions.contains_key("page_crowded_p1"));
+        assert!(b.questions.contains_key("page_layout_p2"));
+    }
+
+    #[test]
+    fn review_resume_rejects_layout_on_markdown() {
+        struct Unused;
+        impl crate::http::Http for Unused {
+            fn post(&self, _: &str, _: &str, _: &str, _: &[(&str, &str)]) -> Result<crate::http::HttpResponse, String> {
+                unreachable!()
+            }
+        }
+        let r = parse_resume_text("# HAZRIEN\n\n## PROFILE\nBuilt APIs.", false);
+        let q = crate::questions::Questions::resume_defaults(false);
+        let opts = ResumeOptions { runs: 1, job: None, layout: true };
+        let err = review_resume(&Unused, "key", &r, "cv.md", &opts, &q).unwrap_err();
+        assert!(err.0.contains("--layout requires a PDF"), "{}", err.0);
+    }
+
+    #[test]
+    fn review_resume_makes_one_call_per_run_and_aggregates() {
+        use std::cell::RefCell;
+        struct Fake {
+            headers: RefCell<Vec<Vec<(String, String)>>>,
+        }
+        impl crate::http::Http for Fake {
+            fn post(&self, _: &str, _: &str, body: &str, headers: &[(&str, &str)]) -> Result<crate::http::HttpResponse, String> {
+                let payload: serde_json::Value = serde_json::from_str(body).unwrap();
+                self.headers.borrow_mut().push(headers.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect());
+                let res = crate::review::tests::fake_response(payload["questions"].as_object().unwrap(), 3.2, 0.2, 1200);
+                Ok(crate::http::HttpResponse { status: 200, retry_after: None, body: res.to_string() })
+            }
+        }
+        let fake = Fake { headers: RefCell::new(Vec::new()) };
+        let r = parse_resume_text("# HAZRIEN\n\n## PROFILE\nBuilt APIs.", false);
+        let q = crate::questions::Questions::resume_defaults(false);
+        let opts = ResumeOptions { runs: 2, job: None, layout: false };
+        let reviewed = review_resume(&fake, "key", &r, "cv.md", &opts, &q).unwrap();
+        assert_eq!(fake.headers.borrow().len(), 2);
+        assert!(fake.headers.borrow()[0].is_empty());
+        assert_eq!(crate::questions::get(&reviewed.result.metrics, "scan").unwrap().stat.mean, 8.0);
+    }
+
+    #[test]
+    fn review_resume_layout_sends_image_header_and_reports_pages() {
+        if std::process::Command::new("pdftoppm").arg("-v").output().is_err() {
+            return;
+        }
+        use std::cell::RefCell;
+        struct Fake {
+            headers: RefCell<Vec<Vec<(String, String)>>>,
+        }
+        impl crate::http::Http for Fake {
+            fn post(&self, _: &str, _: &str, body: &str, headers: &[(&str, &str)]) -> Result<crate::http::HttpResponse, String> {
+                let payload: serde_json::Value = serde_json::from_str(body).unwrap();
+                self.headers.borrow_mut().push(headers.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect());
+                let res = crate::review::tests::fake_response(payload["questions"].as_object().unwrap(), 3.0, 0.2, 1200);
+                Ok(crate::http::HttpResponse { status: 200, retry_after: None, body: res.to_string() })
+            }
+        }
+        let d = crate::env::tests::temp_dir("resume-layout-review");
+        let p = d.join("cv.pdf");
+        std::fs::write(&p, minimal_pdf(&["HAZRIEN", "PROFILE", "Built backend APIs"])).unwrap();
+        let r = read_resume(p.to_str().unwrap()).unwrap();
+        let q = crate::questions::Questions::resume_defaults(false);
+        let fake = Fake { headers: RefCell::new(Vec::new()) };
+        let opts = ResumeOptions { runs: 1, job: None, layout: true };
+        let reviewed = review_resume(&fake, "key", &r, p.to_str().unwrap(), &opts, &q).unwrap();
+        assert_eq!(fake.headers.borrow()[0], vec![("TypeSafe-Danger-Zone-Images".to_string(), "true".to_string())]);
+        let pages: Vec<_> = reviewed.result.items.iter().filter(|it| it.kind == "page").collect();
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].name, "page 1");
         std::fs::remove_dir_all(d).unwrap();
     }
 }
