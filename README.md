@@ -231,6 +231,26 @@ A miss names the item, such as `Section is a wall of text, Setup: 80 (target <= 
 
 `examples/config.json` has stricter targets and one extra check.
 
+## Review a resume (`jev-review resume`)
+
+Score a Markdown or PDF resume standalone, or compare it against a job description:
+
+```sh
+jev-review resume cv.md
+jev-review resume cv.pdf
+jev-review resume cv.pdf --jd job.txt --role "Backend Engineer"
+jev-review resume cv.pdf --layout              # render up to 3 PDF pages via pdftoppm and score layout
+jev-review resume --compare v1.md v2.md --jd job.txt --runs 3
+```
+
+What it checks:
+
+- **Standalone (default):** scores 10-second scan, bullet impact, clarity and structure (`>= 7`), checks "reads like a duty list" (`<= 40%`), "dense wall of text" (`<= 30%`) and "reads as AI-written" (`<= 50%`), plus per-section scores (`impact`, `clarity`, `dense`).
+- **With `--jd FILE` or `--role TEXT`:** adds JD fit (`>= 7`), ATS keywords (`>= 7`), "summary targets the role" (`>= 70%`) and "missing core requirement".
+- **With `--layout` (PDF only):** renders up to 3 pages with `pdftoppm` (`poppler-utils` / `poppler`), resizes them to Jev's limits and scores each page's layout and crowding (`page.layout`, `page.crowded`).
+
+PDF text extraction is built in (pure Rust, no external tools needed). `--layout` needs `pdftoppm` on `PATH`. The default resume questions live in `resume_questions.json` and support `--config` overrides.
+
 ## Why use --runs
 
 Jev scores change by a few points between identical runs. One run can fall on either side of a target by chance. `--runs N` calls Jev N times. The tool then shows the mean and the min-max range.

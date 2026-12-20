@@ -17,7 +17,7 @@ One **Score** or **Check**, with its mean, minimum and maximum over all runs.
 _Avoid_: result, stat
 
 **Item**:
-One section, other headline or image that Jev answers the same set of questions about. Each **Item** gets its own **Metrics**.
+One section, other headline, image or rendered resume page that Jev answers the same set of questions about. Each **Item** gets its own **Metrics**.
 _Avoid_: part, unit, subject, entry
 
 **Target**:
