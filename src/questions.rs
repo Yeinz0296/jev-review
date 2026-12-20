@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::fmt;
 
 const DEFAULTS_JSON: &str = include_str!("../questions.json");
+const RESUME_DEFAULTS_JSON: &str = include_str!("../resume_questions.json");
 
 pub const JEV_URL: &str = "https://api.typesafe.ai/v1/systemone";
 pub const MODEL: &str = "jev-latest";
@@ -108,38 +109,63 @@ fn target_of(v: &Value) -> Option<Target> {
     None
 }
 
+fn parse_scores(v: &Value, what: &str) -> Ordered<Score> {
+    v.as_object()
+        .unwrap_or_else(|| panic!("{what}"))
+        .iter()
+        .map(|(k, v)| {
+            let s = Score {
+                label: str_of(&v["label"], k),
+                instructions: str_of(&v["instructions"], k),
+                criteria: str_list(&v["criteria"], k),
+            };
+            (k.clone(), s)
+        })
+        .collect()
+}
+
+fn parse_checks(v: &Value, what: &str) -> Ordered<Check> {
+    v.as_object()
+        .unwrap_or_else(|| panic!("{what}"))
+        .iter()
+        .map(|(k, v)| {
+            let c = Check { label: str_of(&v["label"], k), instructions: str_of(&v["instructions"], k) };
+            (k.clone(), c)
+        })
+        .collect()
+}
+
+fn parse_targets(v: &Value, what: &str) -> Ordered<Target> {
+    v.as_object()
+        .unwrap_or_else(|| panic!("{what}"))
+        .iter()
+        .map(|(k, v)| (k.clone(), target_of(v).unwrap_or_else(|| panic!("{what}: target {k}"))))
+        .collect()
+}
+
 impl Questions {
     /// The built-in defaults from the embedded questions.json.
     pub fn defaults() -> Questions {
         let root: Value = serde_json::from_str(DEFAULTS_JSON).expect("questions.json is valid JSON");
-        let scores = root["scores"]
-            .as_object()
-            .expect("questions.json: scores")
-            .iter()
-            .map(|(k, v)| {
-                let s = Score {
-                    label: str_of(&v["label"], k),
-                    instructions: str_of(&v["instructions"], k),
-                    criteria: str_list(&v["criteria"], k),
-                };
-                (k.clone(), s)
-            })
-            .collect();
-        let checks = root["checks"]
-            .as_object()
-            .expect("questions.json: checks")
-            .iter()
-            .map(|(k, v)| {
-                let c = Check { label: str_of(&v["label"], k), instructions: str_of(&v["instructions"], k) };
-                (k.clone(), c)
-            })
-            .collect();
-        let targets = root["targets"]
-            .as_object()
-            .expect("questions.json: targets")
-            .iter()
-            .map(|(k, v)| (k.clone(), target_of(v).unwrap_or_else(|| panic!("questions.json: target {k}"))))
-            .collect();
+        Questions {
+            scores: parse_scores(&root["scores"], "questions.json: scores"),
+            checks: parse_checks(&root["checks"], "questions.json: checks"),
+            targets: parse_targets(&root["targets"], "questions.json: targets"),
+            items: crate::items::parse_kinds(&root["items"]),
+        }
+    }
+
+    /// The built-in resume defaults from resume_questions.json, optionally including JD metrics.
+    pub fn resume_defaults(with_jd: bool) -> Questions {
+        let root: Value = serde_json::from_str(RESUME_DEFAULTS_JSON).expect("resume_questions.json is valid JSON");
+        let mut scores = parse_scores(&root["scores"], "resume_questions.json: scores");
+        let mut checks = parse_checks(&root["checks"], "resume_questions.json: checks");
+        let mut targets = parse_targets(&root["targets"], "resume_questions.json: targets");
+        if with_jd {
+            scores.extend(parse_scores(&root["jd_scores"], "resume_questions.json: jd_scores"));
+            checks.extend(parse_checks(&root["jd_checks"], "resume_questions.json: jd_checks"));
+            targets.extend(parse_targets(&root["jd_targets"], "resume_questions.json: jd_targets"));
+        }
         Questions {
             scores,
             checks,
@@ -307,5 +333,38 @@ mod tests {
         assert_eq!(Target::Min(7.0).text(), ">= 7");
         assert_eq!(Target::Max(30.0).text(), "<= 30");
         assert_eq!(Target::Min(7.5).text(), ">= 7.5");
+    }
+
+    #[test]
+    fn resume_defaults_standalone_and_with_jd() {
+        let solo = Questions::resume_defaults(false);
+        let score_keys: Vec<&str> = solo.scores.iter().map(|(k, _)| k.as_str()).collect();
+        let check_keys: Vec<&str> = solo.checks.iter().map(|(k, _)| k.as_str()).collect();
+        let item_keys: Vec<&str> = solo.items.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(score_keys, ["scan", "impact", "clarity", "structure"]);
+        assert_eq!(check_keys, ["duties", "wall", "ai"]);
+        assert_eq!(item_keys, ["section", "page"]);
+        assert_eq!(get(&solo.targets, "scan"), Some(&Target::Min(7.0)));
+        assert_eq!(get(&solo.targets, "duties"), Some(&Target::Max(40.0)));
+        assert_eq!(get(&solo.targets, "wall"), Some(&Target::Max(30.0)));
+        assert_eq!(get(&solo.targets, "ai"), Some(&Target::Max(50.0)));
+        assert!(get(&solo.scores, "jd_fit").is_none());
+
+        let with_jd = Questions::resume_defaults(true);
+        let score_keys: Vec<&str> = with_jd.scores.iter().map(|(k, _)| k.as_str()).collect();
+        let check_keys: Vec<&str> = with_jd.checks.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(score_keys, ["scan", "impact", "clarity", "structure", "jd_fit", "ats"]);
+        assert_eq!(check_keys, ["duties", "wall", "ai", "missing_req", "summary_fit"]);
+        assert_eq!(get(&with_jd.targets, "jd_fit"), Some(&Target::Min(7.0)));
+        assert_eq!(get(&with_jd.targets, "ats"), Some(&Target::Min(7.0)));
+        assert_eq!(get(&with_jd.targets, "summary_fit"), Some(&Target::Min(70.0)));
+    }
+
+    #[test]
+    fn resume_config_overrides_work() {
+        let cfg = json!({"targets": {"page.layout": 7, "jd_fit": 8}});
+        let q = Questions::resume_defaults(true).with_config(&cfg).unwrap();
+        assert_eq!(get(&q.targets, "page.layout"), Some(&Target::Min(7.0)));
+        assert_eq!(get(&q.targets, "jd_fit"), Some(&Target::Min(8.0)));
     }
 }
