@@ -11,21 +11,76 @@ mod images;
 mod items;
 mod questions;
 mod report;
+mod resume;
 mod review;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use grade::Grade;
 use http::{Http, UreqHttp};
-use questions::{err, load_config, Questions, ReviewError, PRICE_PER_MTOK};
+use questions::{err, load_config, Ordered, Questions, ReviewError, Target, PRICE_PER_MTOK};
 use std::io::Write;
 use std::path::Path;
 
 const EXIT_HELP: &str = "Exit codes: 0 targets met (with --compare: at least one file meets every target), \
 1 targets missed, 2 usage or API error.";
 
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Score a Markdown or PDF resume (standalone, or against a job description)
+    Resume(ResumeCli),
+}
+
 #[derive(Parser, Debug, Default)]
-#[command(name = "jev-review", version, about = "Score a Markdown article with Jev, in one call per run", after_help = EXIT_HELP)]
+#[command(about = "Score a Markdown or PDF resume with Jev, in one call per run", after_help = EXIT_HELP)]
+struct ResumeCli {
+    /// Resume file (.md or .pdf)
+    file: Option<String>,
+    /// Score several resumes and print one table
+    #[arg(long, num_args = 1.., value_name = "FILE")]
+    compare: Option<Vec<String>>,
+    /// Job description file (.md, .txt, or .pdf) to compare against
+    #[arg(long, value_name = "FILE")]
+    jd: Option<String>,
+    /// Target role title (used standalone or alongside --jd)
+    #[arg(long)]
+    role: Option<String>,
+    /// Calls per file; report mean and min-max
+    #[arg(long, default_value_t = 1, allow_negative_numbers = true)]
+    runs: i64,
+    /// Render up to 3 PDF pages via pdftoppm and score visual layout (PDF only)
+    #[arg(long)]
+    layout: bool,
+    /// JSON with targets, scores, checks to override or add
+    #[arg(long, value_name = "FILE.json")]
+    config: Option<String>,
+    /// Print scores only, no pass/miss; exit 0
+    #[arg(long)]
+    no_targets: bool,
+    /// USD per million input tokens, for the cost line
+    #[arg(long, default_value_t = PRICE_PER_MTOK)]
+    price: f64,
+    /// Append the text output to FILE as a Markdown block
+    #[arg(long, value_name = "FILE")]
+    log: Option<String>,
+    /// Heading for the --log block (default: the file name)
+    #[arg(long)]
+    label: Option<String>,
+    /// Print JSON instead of text
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Parser, Debug, Default)]
+#[command(
+    name = "jev-review",
+    version,
+    about = "Score a Markdown article (or resume) with Jev, in one call per run",
+    after_help = EXIT_HELP,
+    args_conflicts_with_subcommands = true
+)]
 struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
     /// Markdown article (frontmatter title/subtitle is read)
     file: Option<String>,
     /// Score several files and print one table
@@ -73,12 +128,126 @@ fn basename(path: &str) -> String {
     Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
 }
 
+struct Emit<'a> {
+    files: &'a [String],
+    compare: bool,
+    targets: Option<&'a Ordered<Target>>,
+    price: f64,
+    json: bool,
+    log: Option<&'a str>,
+    label: Option<&'a str>,
+}
+
+fn emit_results(results: &[review::Aggregate], e: &Emit, out: &mut dyn Write) -> Result<i32, ReviewError> {
+    let mut names: Vec<String> = e.files.iter().map(|f| basename(f)).collect();
+    let mut unique = names.clone();
+    unique.sort();
+    unique.dedup();
+    if unique.len() < names.len() {
+        names = e.files.to_vec();
+    }
+    let grades: Vec<Option<Grade>> = results.iter().map(|r| e.targets.map(|t| Grade::of(r, t))).collect();
+    let (text, data) = if e.compare {
+        (report::format_compare(&names, results, &grades, e.price), report::compare_json(results, &grades, e.files, e.price))
+    } else {
+        (
+            report::format_report(&results[0], grades[0].as_ref(), e.price),
+            report::result_json(&results[0], grades[0].as_ref(), e.price, None),
+        )
+    };
+    let shown = if e.json { serde_json::to_string_pretty(&data).unwrap_or_default() } else { text.clone() };
+    writeln!(out, "{shown}").map_err(|err| ReviewError(err.to_string()))?;
+    if let Some(log) = e.log {
+        let label = match e.label {
+            Some(l) if !l.is_empty() => l.to_string(),
+            _ if e.compare => format!("compare: {}", names.join(", ")),
+            _ => names[0].clone(),
+        };
+        report::write_log(log, &label, &text)?;
+    }
+    Ok(grade::exit_code(&grades))
+}
+
+fn run_resume(
+    args: &ResumeCli,
+    http: &dyn Http,
+    find_key: &dyn Fn() -> Result<String, ReviewError>,
+    out: &mut dyn Write,
+) -> Result<i32, ReviewError> {
+    let compare = args.compare.as_ref().filter(|c| !c.is_empty());
+    if args.file.is_some() == compare.is_some() {
+        return err("give one file, or --compare with several files");
+    }
+    if args.runs < 1 {
+        return err("--runs must be 1 or more");
+    }
+    let role = args.role.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    let jd = match &args.jd {
+        Some(path) => Some(resume::read_jd(path)?),
+        None => None,
+    };
+    let job = if role.is_some() || jd.is_some() {
+        Some(resume::JobTarget { role, jd })
+    } else {
+        None
+    };
+    let mut q = Questions::resume_defaults(job.is_some());
+    if let Some(path) = &args.config {
+        q = q.with_config(&load_config(path)?)?;
+    }
+    let targets = if args.no_targets { None } else { Some(&q.targets) };
+    let files: Vec<String> = match compare {
+        Some(c) => c.clone(),
+        None => vec![args.file.clone().unwrap_or_default()],
+    };
+    let mut resumes = Vec::new();
+    let mut rendered_pages = Vec::new();
+    for f in &files {
+        let r = resume::read_resume(f)?;
+        if args.layout {
+            if !r.is_pdf {
+                return err(format!("{f}: --layout requires a PDF resume"));
+            }
+            rendered_pages.push(resume::render_pdf_pages(f, resume::MAX_LAYOUT_PAGES)?);
+        } else {
+            rendered_pages.push((Vec::new(), Vec::new()));
+        }
+        resumes.push(r);
+    }
+    let key = find_key()?;
+    let opts = resume::ResumeOptions { runs: args.runs as usize, job, layout: args.layout };
+    let mut results = Vec::new();
+    for ((r, f), (pages, page_warnings)) in resumes.iter().zip(&files).zip(rendered_pages) {
+        let reviewed = resume::review_resume_with_pages(http, &key, r, &opts, &q, &pages, page_warnings)?;
+        for w in &reviewed.warnings {
+            eprintln!("jev-review: {f}: {w}");
+        }
+        results.push(reviewed.result);
+    }
+    emit_results(
+        &results,
+        &Emit {
+            files: &files,
+            compare: compare.is_some(),
+            targets,
+            price: args.price,
+            json: args.json,
+            log: args.log.as_deref(),
+            label: args.label.as_deref(),
+        },
+        out,
+    )
+}
+
 fn run(
     args: &Cli,
     http: &dyn Http,
     find_key: &dyn Fn() -> Result<String, ReviewError>,
     out: &mut dyn Write,
 ) -> Result<i32, ReviewError> {
+    if let Some(Command::Resume(resume_args)) = &args.command {
+        return run_resume(resume_args, http, find_key, out);
+    }
     let compare = args.compare.as_ref().filter(|c| !c.is_empty());
     if args.file.is_some() == compare.is_some() {
         return err("give one file, or --compare with several files");
@@ -122,34 +291,19 @@ fn run(
         }
         results.push(reviewed.result);
     }
-
-    let mut names: Vec<String> = files.iter().map(|f| basename(f)).collect();
-    let mut unique = names.clone();
-    unique.sort();
-    unique.dedup();
-    if unique.len() < names.len() {
-        names = files.clone();
-    }
-    let grades: Vec<Option<Grade>> = results.iter().map(|r| targets.map(|t| Grade::of(r, t))).collect();
-    let (text, data) = if compare.is_some() {
-        (report::format_compare(&names, &results, &grades, args.price), report::compare_json(&results, &grades, &files, args.price))
-    } else {
-        (
-            report::format_report(&results[0], grades[0].as_ref(), args.price),
-            report::result_json(&results[0], grades[0].as_ref(), args.price, None),
-        )
-    };
-    let shown = if args.json { serde_json::to_string_pretty(&data).unwrap_or_default() } else { text.clone() };
-    writeln!(out, "{shown}").map_err(|e| ReviewError(e.to_string()))?;
-    if let Some(log) = &args.log {
-        let label = match &args.label {
-            Some(l) if !l.is_empty() => l.clone(),
-            _ if compare.is_some() => format!("compare: {}", names.join(", ")),
-            _ => names[0].clone(),
-        };
-        report::write_log(log, &label, &text)?;
-    }
-    Ok(grade::exit_code(&grades))
+    emit_results(
+        &results,
+        &Emit {
+            files: &files,
+            compare: compare.is_some(),
+            targets,
+            price: args.price,
+            json: args.json,
+            log: args.log.as_deref(),
+            label: args.label.as_deref(),
+        },
+        out,
+    )
 }
 
 fn main() {
@@ -304,5 +458,76 @@ mod tests {
         let (_, out, _) = go(Cli { file: Some(a), runs: 1, price: 0.042, headline, ..Default::default() }, vec![3.2]);
         assert_eq!(out.matches("  headline ").count(), 5);
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn resume_single_and_compare_cli() {
+        let d = env::tests::temp_dir("cli-resume");
+        let r1 = d.join("r1.md");
+        let r2 = d.join("r2.md");
+        let jd = d.join("jd.txt");
+        let cv = "# HAZRIEN\nBackend Engineer\n\n## PROFILE\nBuilt Node.js systems.\n\n## WORK EXPERIENCE\n- Shipped payment APIs.\n";
+        std::fs::write(&r1, cv).unwrap();
+        std::fs::write(&r2, cv).unwrap();
+        std::fs::write(&jd, "Looking for a Node.js Backend Engineer with MongoDB.").unwrap();
+
+        let solo = Cli::try_parse_from(["jev-review", "resume", r1.to_str().unwrap()]).unwrap();
+        let (code, out, calls) = go(solo, vec![3.2]);
+        assert_eq!(code, Ok(0));
+        assert_eq!(calls, 1);
+        assert!(out.contains("10-second scan"), "{out}");
+        assert!(!out.contains("JD fit"), "{out}");
+
+        let with_jd = Cli::try_parse_from([
+            "jev-review",
+            "resume",
+            r1.to_str().unwrap(),
+            "--jd",
+            jd.to_str().unwrap(),
+            "--role",
+            "Backend Engineer",
+            "--json",
+        ])
+        .unwrap();
+        let (code, out, _) = go(with_jd, vec![3.2]);
+        assert_eq!(code, Ok(0));
+        let data: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(data["metrics"]["jd_fit"]["mean"], 8.0);
+        assert_eq!(data["metrics"]["ats"]["mean"], 8.0);
+
+        let cmp = Cli::try_parse_from(["jev-review", "resume", "--compare", r1.to_str().unwrap(), r2.to_str().unwrap()]).unwrap();
+        let (code, out, calls) = go(cmp, vec![1.0, 3.2]);
+        assert_eq!(code, Ok(0));
+        assert_eq!(calls, 2);
+        assert!(out.contains("r1.md") && out.contains("r2.md"), "{out}");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn resume_layout_on_markdown_exits_2() {
+        let d = env::tests::temp_dir("cli-resume-layout-md");
+        let r1 = d.join("r1.md");
+        std::fs::write(&r1, "# HAZRIEN\n\n## PROFILE\nBuilt APIs.\n").unwrap();
+        let args = Cli::try_parse_from(["jev-review", "resume", r1.to_str().unwrap(), "--layout"]).unwrap();
+        let err = go(args, vec![3.2]).0.unwrap_err();
+        assert!(err.0.contains("--layout requires a PDF"), "{}", err.0);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn article_mode_unchanged_with_subcommand_present() {
+        let a = Cli::try_parse_from(["jev-review", "article.md"]).unwrap();
+        assert!(a.command.is_none());
+        assert_eq!(a.file.as_deref(), Some("article.md"));
+        let b = Cli::try_parse_from(["jev-review", "./resume.md"]).unwrap();
+        assert!(b.command.is_none());
+        assert_eq!(b.file.as_deref(), Some("./resume.md"));
+    }
+
+    #[test]
+    fn top_level_flags_before_resume_are_rejected() {
+        assert!(Cli::try_parse_from(["jev-review", "--runs", "3", "resume", "cv.md"]).is_err());
+        assert!(Cli::try_parse_from(["jev-review", "--json", "resume", "cv.md"]).is_err());
+        assert!(Cli::try_parse_from(["jev-review", "--no-targets", "resume", "cv.md"]).is_err());
     }
 }

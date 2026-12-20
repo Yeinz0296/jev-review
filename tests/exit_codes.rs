@@ -22,4 +22,7 @@ fn usage_errors_exit_2() {
     assert_eq!(exit_code(&["--no-such-flag"]), 2, "unknown flag");
     assert_eq!(exit_code(&["jev-review-missing-file.md"]), 2, "missing file");
     assert_eq!(exit_code(&["a.md", "--runs", "0"]), 2, "runs below 1");
+    assert_eq!(exit_code(&["resume"]), 2, "resume: no file");
+    assert_eq!(exit_code(&["resume", "jev-review-missing.pdf"]), 2, "resume: missing file");
+    assert_eq!(exit_code(&["resume", "a.md", "--runs", "0"]), 2, "resume: runs below 1");
 }

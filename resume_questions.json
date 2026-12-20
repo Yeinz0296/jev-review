@@ -1,0 +1,173 @@
+{
+  "scores": {
+    "scan": {
+      "label": "10-second scan",
+      "instructions": "A recruiter spends 10 seconds scanning `resume`. How strong is the first impression of the candidate's role, level and core strengths?",
+      "criteria": [
+        "Unclear what role the candidate wants or what they have actually built; most recruiters move on",
+        "Topic is visible but key strengths are buried or generic",
+        "Decent overview; a recruiter can tell the general domain",
+        "Clear and focused; role, stack and strongest proof stand out immediately",
+        "Sharp and memorable; a recruiter wants to read deeper within seconds"
+      ]
+    },
+    "impact": {
+      "label": "Bullet impact",
+      "instructions": "How concrete and result-oriented are the experience and project bullets in `resume`?",
+      "criteria": [
+        "Vague duty lists with no concrete tools, scope or outcomes",
+        "Mostly duties with occasional concrete details",
+        "Mixed: some strong concrete bullets and some generic task descriptions",
+        "Concrete throughout: clear ownership, tools and verified outcomes",
+        "Every bullet proves concrete ownership, scale or measurable impact"
+      ]
+    },
+    "clarity": {
+      "label": "Clarity",
+      "instructions": "How clear, plain and scannable is the writing in `resume` (active verbs, short bullets, no buzzword padding)?",
+      "criteria": [
+        "Dense, wordy or jargon-stuffed; hard to scan quickly",
+        "Followable with effort; several long or padded bullets",
+        "Mostly clear, with a few wordy or vague lines",
+        "Clear and scannable throughout with plain, direct language",
+        "Crisp and effortless to read; every word earns its space"
+      ]
+    },
+    "structure": {
+      "label": "Structure",
+      "instructions": "How well structured is `resume` (clear section hierarchy, logical order, balanced density and sensible length)?",
+      "criteria": [
+        "Disorganized, missing key sections or far too long/sparse",
+        "Key sections exist but order or balance makes it hard to follow",
+        "Reasonable layout with minor imbalance or clutter",
+        "Clean hierarchy, logical section order and good length",
+        "Well-paced, tight structure that puts the strongest proof first"
+      ]
+    }
+  },
+  "checks": {
+    "duties": {
+      "label": "Reads like a duty list",
+      "instructions": "Do most experience bullets in `resume` describe routine job responsibilities instead of concrete systems built, ownership or results?"
+    },
+    "wall": {
+      "label": "Dense wall of text",
+      "instructions": "Does `resume` have long paragraphs or dense unbroken blocks of text that slow down quick scanning?"
+    },
+    "ai": {
+      "label": "Reads as AI-written",
+      "instructions": "Does `resume` read like AI-generated text: buzzwords like seamless/robust/leveraged/spearheaded, \"not X but Y\" contrasts, inflated claims, em dashes everywhere or generic filler?"
+    }
+  },
+  "jd_scores": {
+    "jd_fit": {
+      "label": "JD fit",
+      "instructions": "How well does `resume` position the candidate for `job`?",
+      "criteria": [
+        "Mismatched or generic; misses almost all core requirements of the job",
+        "Weak positioning; relevant work is buried or thin",
+        "Moderate fit; covers several requirements with noticeable gaps",
+        "Strong fit; relevant experience and skills lead clearly",
+        "Direct, tailored fit; a hiring manager sees clear proof for the core role"
+      ]
+    },
+    "ats": {
+      "label": "ATS keywords",
+      "instructions": "How clearly does `resume` surface truthful skills, tools and domain terms that match `job`?",
+      "criteria": [
+        "Almost none of the key tools or domain terms from the job appear",
+        "Few matching terms; important truthful skills are missing or hidden",
+        "Covers some core keywords, misses several relevant ones",
+        "Covers most core keywords naturally across skills and experience",
+        "Strong, natural keyword alignment without stuffing"
+      ]
+    }
+  },
+  "jd_checks": {
+    "missing_req": {
+      "label": "Missing core requirement",
+      "instructions": "Does `job` ask for a core must-have requirement that `resume` shows no evidence for?"
+    },
+    "summary_fit": {
+      "label": "Summary targets the role",
+      "instructions": "Does `resume.header` or the opening profile clearly position the candidate for `job`?"
+    }
+  },
+  "items": {
+    "section": {
+      "title": "Sections",
+      "legend": "(impact /10, clarity /10, dense % yes):",
+      "name": "heading",
+      "questions": {
+        "impact": {
+          "type": "score",
+          "label": "Section shows concrete impact",
+          "column": "impact",
+          "instructions": "How concrete, relevant and high-signal is the section `resume.sections.ID`?",
+          "criteria_from": "impact"
+        },
+        "clarity": {
+          "type": "score",
+          "label": "Section is easy to scan",
+          "column": "clarity",
+          "instructions": "How clear and easy to scan is `resume.sections.ID`?",
+          "criteria_from": "clarity"
+        },
+        "dense": {
+          "type": "check",
+          "label": "Section is dense or cluttered",
+          "column": "dense",
+          "instructions": "Is `resume.sections.ID` a dense wall of text or cluttered with long unbroken paragraphs?"
+        }
+      }
+    },
+    "page": {
+      "title": "Pages",
+      "legend": "(clean layout /10, crowded % yes):",
+      "name": "page",
+      "hide_when_empty": true,
+      "compare": true,
+      "questions": {
+        "layout": {
+          "type": "score",
+          "label": "Page layout is clean",
+          "column": "layout",
+          "instructions": "The rendered resume page `resume.pages.ID.page` is shown in WHERE. How clean, balanced and visually scannable are its margins, typography and spacing?",
+          "criteria": [
+            "Cramped, broken or messy layout; very hard to read",
+            "Noticeable crowding, awkward margins or weak visual hierarchy",
+            "Acceptable layout with minor spacing or alignment issues",
+            "Clean, well-spaced layout with clear headings and margins",
+            "Crisp, balanced, recruiter-ready page layout"
+          ]
+        },
+        "crowded": {
+          "type": "check",
+          "label": "Page looks crowded",
+          "column": "crowded",
+          "instructions": "In WHERE, does the rendered resume page `resume.pages.ID.page` look visually cramped with too little whitespace?"
+        }
+      }
+    }
+  },
+  "targets": {
+    "scan": 7,
+    "impact": 7,
+    "clarity": 7,
+    "structure": 7,
+    "duties": {
+      "max": 40
+    },
+    "wall": {
+      "max": 30
+    },
+    "ai": {
+      "max": 50
+    }
+  },
+  "jd_targets": {
+    "jd_fit": 7,
+    "ats": 7,
+    "summary_fit": 70
+  }
+}

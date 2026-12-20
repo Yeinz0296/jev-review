@@ -286,7 +286,7 @@ pub mod tests {
             if q["type"] == "score" {
                 answers.insert(k.clone(), json!({"score": score, "confidence": 0.9}));
             } else {
-                let n = if k == "promise" || k == "ending" { 0.8 } else { noul };
+                let n = if k == "promise" || k == "ending" || k == "summary_fit" { 0.8 } else { noul };
                 answers.insert(k.clone(), json!({"noul": n}));
             }
         }
