@@ -11,6 +11,7 @@ mod images;
 mod items;
 mod questions;
 mod report;
+mod resume;
 mod review;
 
 use clap::Parser;
