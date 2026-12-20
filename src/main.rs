@@ -71,7 +71,13 @@ struct ResumeCli {
 }
 
 #[derive(Parser, Debug, Default)]
-#[command(name = "jev-review", version, about = "Score a Markdown article (or resume) with Jev, in one call per run", after_help = EXIT_HELP)]
+#[command(
+    name = "jev-review",
+    version,
+    about = "Score a Markdown article (or resume) with Jev, in one call per run",
+    after_help = EXIT_HELP,
+    args_conflicts_with_subcommands = true
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -195,18 +201,24 @@ fn run_resume(
         None => vec![args.file.clone().unwrap_or_default()],
     };
     let mut resumes = Vec::new();
+    let mut rendered_pages = Vec::new();
     for f in &files {
         let r = resume::read_resume(f)?;
-        if args.layout && !r.is_pdf {
-            return err(format!("{f}: --layout requires a PDF resume"));
+        if args.layout {
+            if !r.is_pdf {
+                return err(format!("{f}: --layout requires a PDF resume"));
+            }
+            rendered_pages.push(resume::render_pdf_pages(f, resume::MAX_LAYOUT_PAGES)?);
+        } else {
+            rendered_pages.push((Vec::new(), Vec::new()));
         }
         resumes.push(r);
     }
     let key = find_key()?;
     let opts = resume::ResumeOptions { runs: args.runs as usize, job, layout: args.layout };
     let mut results = Vec::new();
-    for (r, f) in resumes.iter().zip(&files) {
-        let reviewed = resume::review_resume(http, &key, r, f, &opts, &q)?;
+    for ((r, f), (pages, page_warnings)) in resumes.iter().zip(&files).zip(rendered_pages) {
+        let reviewed = resume::review_resume_with_pages(http, &key, r, &opts, &q, &pages, page_warnings)?;
         for w in &reviewed.warnings {
             eprintln!("jev-review: {f}: {w}");
         }
@@ -510,5 +522,12 @@ mod tests {
         let b = Cli::try_parse_from(["jev-review", "./resume.md"]).unwrap();
         assert!(b.command.is_none());
         assert_eq!(b.file.as_deref(), Some("./resume.md"));
+    }
+
+    #[test]
+    fn top_level_flags_before_resume_are_rejected() {
+        assert!(Cli::try_parse_from(["jev-review", "--runs", "3", "resume", "cv.md"]).is_err());
+        assert!(Cli::try_parse_from(["jev-review", "--json", "resume", "cv.md"]).is_err());
+        assert!(Cli::try_parse_from(["jev-review", "--no-targets", "resume", "cv.md"]).is_err());
     }
 }

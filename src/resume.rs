@@ -48,11 +48,12 @@ fn md_h2(line: &str) -> Option<String> {
 }
 
 fn pdf_section_heading(line: &str) -> Option<String> {
-    let trimmed = line.trim().trim_end_matches(':').trim();
-    if trimmed.is_empty() || trimmed.len() > 48 {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.ends_with(':') || trimmed.len() > 48 {
         return None;
     }
-    let upper = trimmed.to_ascii_uppercase();
+    let collapsed: String = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+    let upper = collapsed.to_ascii_uppercase();
     const KNOWN: &[&str] = &[
         "PROFILE",
         "SUMMARY",
@@ -91,9 +92,35 @@ fn pdf_section_heading(line: &str) -> Option<String> {
         "REFERENCES",
     ];
     if KNOWN.contains(&upper.as_str()) {
-        return Some(trimmed.to_string());
+        return Some(collapsed);
     }
     None
+}
+
+fn strip_yaml_frontmatter(text: &str) -> String {
+    let clean = text.trim_start_matches('\u{feff}');
+    let lines: Vec<&str> = clean.lines().collect();
+    if lines.is_empty() || lines[0].trim() != "---" {
+        return clean.to_string();
+    }
+    let Some(end) = (1..lines.len()).find(|&i| lines[i].trim() == "---") else {
+        return clean.to_string();
+    };
+    let block = &lines[1..end];
+    let looks_like_yaml = block.iter().all(|line| {
+        let t = line.trim();
+        t.is_empty()
+            || t.starts_with('#')
+            || t.starts_with("- ")
+            || t.split_once(':').is_some_and(|(k, _)| {
+                !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            })
+    });
+    if !looks_like_yaml {
+        return clean.to_string();
+    }
+    let (meta, body) = parse_frontmatter(clean);
+    if meta.is_empty() { clean.to_string() } else { body }
 }
 
 /// Split a Markdown or plain-text PDF resume into header + sections (up to MAX_SECTIONS).
@@ -102,8 +129,7 @@ pub fn parse_resume_text(text: &str, is_pdf: bool) -> Resume {
     let body = if is_pdf {
         normalized.trim().to_string()
     } else {
-        let (_, b) = parse_frontmatter(&normalized);
-        b.trim().to_string()
+        strip_yaml_frontmatter(&normalized).trim().to_string()
     };
 
     let mut header_lines: Vec<&str> = Vec::new();
@@ -177,7 +203,7 @@ fn page_number(path: &Path) -> Option<u32> {
     stem.parse().ok()
 }
 
-pub fn collect_rendered_pages(dir: &Path) -> Result<(Vec<Prepared>, Vec<String>), ReviewError> {
+pub fn collect_rendered_pages(dir: &Path, max_pages: usize) -> Result<(Vec<Prepared>, Vec<String>), ReviewError> {
     let mut entries: Vec<(u32, PathBuf)> = std::fs::read_dir(dir)
         .map_err(|e| ReviewError(format!("reading rendered pages: {e}")))?
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -187,8 +213,12 @@ pub fn collect_rendered_pages(dir: &Path) -> Result<(Vec<Prepared>, Vec<String>)
     if entries.is_empty() {
         return err("pdftoppm produced no page images");
     }
-    let mut pages = Vec::new();
     let mut warnings = Vec::new();
+    if entries.len() > max_pages {
+        warnings.push(format!("skipped extra pages: only the first {max_pages} pages are sent"));
+        entries.truncate(max_pages);
+    }
+    let mut pages = Vec::new();
     for (num, path) in entries {
         let label = format!("page {num}");
         let bytes = std::fs::read(&path).map_err(|e| ReviewError(format!("{label}: {e}")))?;
@@ -222,12 +252,13 @@ fn layout_temp_dir() -> Result<PathBuf, ReviewError> {
 pub fn render_pdf_pages_with(cmd: &str, path: &str, max_pages: usize) -> Result<(Vec<Prepared>, Vec<String>), ReviewError> {
     let dir = layout_temp_dir()?;
     let prefix = dir.join("page");
+    let probe_last = max_pages.saturating_add(1).to_string();
     let out = Command::new(cmd)
-        .args(["-png", "-r", "150", "-f", "1", "-l", &max_pages.to_string(), path])
+        .args(["-png", "-scale-to", "1568", "-f", "1", "-l", &probe_last, "--", path])
         .arg(&prefix)
         .output();
     let result = match out {
-        Ok(o) if o.status.success() => collect_rendered_pages(&dir),
+        Ok(o) if o.status.success() => collect_rendered_pages(&dir, max_pages),
         Ok(o) => {
             let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
             err(format!("{cmd} failed on {path}: {}", if stderr.is_empty() { "unknown error" } else { &stderr }))
@@ -301,9 +332,6 @@ pub fn build_resume_questions(
     let mut resume_obj = Map::new();
     resume_obj.insert("header".into(), json!(resume.header));
     resume_obj.insert("sections".into(), Value::Object(section_state));
-    if resume.sections.is_empty() {
-        resume_obj.insert("text".into(), json!(resume.body));
-    }
     if !page_state.is_empty() {
         resume_obj.insert("pages".into(), Value::Object(page_state));
     }
@@ -342,28 +370,17 @@ pub fn build_resume_questions(
     Built { state: Value::Object(state), questions: qs, items, assets }
 }
 
-/// Score one resume (Markdown or PDF), optionally comparing with a job target and/or visual PDF layout.
-pub fn review_resume(
+/// Score one resume using pre-rendered page images (if any).
+pub fn review_resume_with_pages(
     http: &dyn Http,
     api_key: &str,
     resume: &Resume,
-    path: &str,
     opts: &ResumeOptions,
     q: &Questions,
+    pages: &[Prepared],
+    warnings: Vec<String>,
 ) -> Result<Reviewed, ReviewError> {
-    let mut warnings = Vec::new();
-    let pages = if opts.layout {
-        if !resume.is_pdf {
-            return err(format!("{path}: --layout requires a PDF resume"));
-        }
-        let (rendered, notes) = render_pdf_pages(path, MAX_LAYOUT_PAGES)?;
-        warnings.extend(notes);
-        rendered
-    } else {
-        Vec::new()
-    };
-
-    let built = build_resume_questions(resume, opts.job.as_ref(), q, &pages);
+    let built = build_resume_questions(resume, opts.job.as_ref(), q, pages);
     let mut payload = json!({"model": MODEL, "state": built.state, "questions": built.questions});
     let mut headers: Vec<(&str, &str)> = Vec::new();
     if !built.assets.is_empty() {
@@ -380,6 +397,27 @@ pub fn review_resume(
         parsed.push(parse_run(&res, &built, q)?);
     }
     Ok(Reviewed { result: aggregate(&parsed, &built, q), warnings })
+}
+
+/// Score one resume (Markdown or PDF), optionally comparing with a job target and/or visual PDF layout.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn review_resume(
+    http: &dyn Http,
+    api_key: &str,
+    resume: &Resume,
+    path: &str,
+    opts: &ResumeOptions,
+    q: &Questions,
+) -> Result<Reviewed, ReviewError> {
+    let (pages, warnings) = if opts.layout {
+        if !resume.is_pdf {
+            return err(format!("{path}: --layout requires a PDF resume"));
+        }
+        render_pdf_pages(path, MAX_LAYOUT_PAGES)?
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    review_resume_with_pages(http, api_key, resume, opts, q, &pages, warnings)
 }
 
 #[cfg(test)]
@@ -498,7 +536,7 @@ pub mod tests {
         };
         std::fs::write(d.join("page-2.png"), &png_big).unwrap();
         std::fs::write(d.join("page-1.png"), &png_big).unwrap();
-        let (pages, warnings) = collect_rendered_pages(&d).unwrap();
+        let (pages, warnings) = collect_rendered_pages(&d, MAX_LAYOUT_PAGES).unwrap();
         assert_eq!(pages.len(), 2);
         assert_eq!(pages[0].src, "page 1");
         assert_eq!(pages[1].src, "page 2");
@@ -638,6 +676,65 @@ pub mod tests {
         let pages: Vec<_> = reviewed.result.items.iter().filter(|it| it.kind == "page").collect();
         assert_eq!(pages.len(), 1);
         assert_eq!(pages[0].name, "page 1");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn pdf_headings_collapse_whitespace_and_ignore_colon_sublabels() {
+        let text = "HAZRIEN\n\nWORK   EXPERIENCE\n- Built APIs\n\nSKILLS\nLanguages:\nRust, Node.js\nProjects:\nNIoTMS\n";
+        let r = parse_resume_text(text, true);
+        let heads: Vec<&str> = r.sections.iter().map(|s| s.heading.as_str()).collect();
+        assert_eq!(heads, ["WORK EXPERIENCE", "SKILLS"]);
+        assert!(r.sections[1].text.contains("Languages:"));
+    }
+
+    #[test]
+    fn resume_without_sections_does_not_duplicate_body_in_state() {
+        let r = parse_resume_text("HAZRIEN\nBuilt Node.js APIs for 5 years.", false);
+        assert!(r.sections.is_empty());
+        let q = crate::questions::Questions::resume_defaults(false);
+        let b = build_resume_questions(&r, None, &q, &[]);
+        assert_eq!(b.state["resume"]["header"], "HAZRIEN\nBuilt Node.js APIs for 5 years.");
+        assert!(b.state["resume"].get("text").is_none());
+    }
+
+    #[test]
+    fn markdown_horizontal_rules_do_not_drop_header() {
+        let md = "---\n# HAZRIEN BIN NAZMAN\nBackend Engineer\n---\n\n## PROFILE\nBuilt APIs.\n";
+        let r = parse_resume_text(md, false);
+        assert!(r.header.contains("# HAZRIEN BIN NAZMAN"), "{}", r.header);
+        assert_eq!(r.sections.len(), 1);
+    }
+
+    #[test]
+    fn collect_rendered_pages_warns_when_more_than_max_pages() {
+        let d = crate::env::tests::temp_dir("resume-pages-truncate");
+        let png_ok = {
+            let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(800, 1100, image::Rgb([255, 255, 255])));
+            let mut out = Vec::new();
+            img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+            out
+        };
+        for i in 1..=4 {
+            std::fs::write(d.join(format!("page-{i}.png")), &png_ok).unwrap();
+        }
+        let (pages, warnings) = collect_rendered_pages(&d, MAX_LAYOUT_PAGES).unwrap();
+        assert_eq!(pages.len(), 3);
+        assert!(warnings.iter().any(|w| w.contains("only the first 3 pages")), "{warnings:?}");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn rendered_a4_pdf_fits_without_resize_warning() {
+        if std::process::Command::new("pdftoppm").arg("-v").output().is_err() {
+            return;
+        }
+        let d = crate::env::tests::temp_dir("resume-a4-no-resize");
+        let p = d.join("cv.pdf");
+        std::fs::write(&p, minimal_pdf(&["HAZRIEN", "PROFILE", "Built backend APIs"])).unwrap();
+        let (pages, warnings) = render_pdf_pages(p.to_str().unwrap(), MAX_LAYOUT_PAGES).unwrap();
+        assert_eq!(pages.len(), 1);
+        assert!(warnings.is_empty(), "expected no resize warnings, got: {warnings:?}");
         std::fs::remove_dir_all(d).unwrap();
     }
 }
